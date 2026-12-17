@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Printer, FileText, FileDown, Users, Building2 } from "lucide-react";
 import { formatDateTime, formatQty, formatRSD } from "@/lib/format";
 import { exportCsv } from "@/lib/csv";
+import { getAuditLineResolution } from "@/lib/status";
 import { formatWorkUnitLabel } from "@/components/assets/WorkUnitDialog";
 import { useCompanySettings } from "@/features/company/use-company-settings";
 import { toast } from "sonner";
@@ -168,6 +169,17 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
     let manualItems = 0;
     let uncountedItems = 0;
     let diffItemsCount = 0;
+    const isCompletedAudit = inventory.status === "completed";
+
+    const writeOffCandidates: Array<{
+      line: InventoryReportLine;
+      missingQty: number;
+      purchaseVal: number;
+      currentVal: number;
+    }> = [];
+    let writeOffMissingQty = 0;
+    let writeOffPurchaseTotal = 0;
+    let writeOffCurrentTotal = 0;
 
     const wuMap = new Map<
       string,
@@ -220,6 +232,29 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
         surpVal += diff * unitVal;
       }
 
+      const resolution = getAuditLineResolution({
+        expectedQty: e,
+        countedQty: c,
+        assetStatus: l.assets?.status,
+        note: l.note,
+        auditCompleted: isCompletedAudit,
+      });
+      if (resolution.kind === "write_off_proposal" && diff < 0) {
+        const missQty = -diff;
+        const unitPur = purVal / baseQty;
+        const missPurVal = Math.round(missQty * unitPur);
+        const missCurVal = Math.round(missQty * unitVal);
+        writeOffCandidates.push({
+          line: l,
+          missingQty: missQty,
+          purchaseVal: missPurVal,
+          currentVal: missCurVal,
+        });
+        writeOffMissingQty += missQty;
+        writeOffPurchaseTotal += missPurVal;
+        writeOffCurrentTotal += missCurVal;
+      }
+
       const method = getLineVerificationMethod(l);
       if (method === "qr") qrItems += 1;
       else if (method === "manual") manualItems += 1;
@@ -268,9 +303,13 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
       manualItems,
       uncountedItems,
       diffItemsCount,
+      writeOffCandidates,
+      writeOffMissingQty: Math.round(writeOffMissingQty * 1000) / 1000,
+      writeOffPurchaseTotal: Math.round(writeOffPurchaseTotal),
+      writeOffCurrentTotal: Math.round(writeOffCurrentTotal),
       workUnitSummary: summary,
     };
-  }, [sortedLines]);
+  }, [sortedLines, inventory.status]);
 
   const displayedLines = useMemo(() => {
     if (reportMode === "summary") return [];
@@ -367,6 +406,17 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
       { header: "Nabavna vrednost", value: (l) => Math.round(Number(l.assets?.purchase_value ?? 0)) },
       { header: "Otpisana vrednost", value: (l) => Math.round(Number(l.assets?.written_off_value ?? 0)) },
       { header: "Sadašnja vrednost", value: (l) => Math.round(Number(l.assets?.current_value ?? 0)) },
+      {
+        header: "Predlog komisije",
+        value: (l) =>
+          getAuditLineResolution({
+            expectedQty: Number(l.expected_qty ?? 0),
+            countedQty: Number(l.counted_qty ?? 0),
+            assetStatus: l.assets?.status,
+            note: l.note,
+            auditCompleted: inventory.status === "completed",
+          }).label,
+      },
       { header: "Napomena", value: (l) => l.note ?? "" },
     ]);
     toast.success("Kompletan CSV izveštaj je preuzet!");
@@ -722,9 +772,23 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
                       </span>
                     )}
                     <span>
-                      Neobjašnjeni manjak: <strong className="text-rose-700">{formatQty(stats.missingUnexplained)}</strong>
+                      Predlog za otpis / rashod: <strong className="text-rose-700">{formatQty(stats.missingUnexplained)}</strong>
                     </span>
                   </div>
+                </div>
+              )}
+
+              {/* Sažetak predloga za otpis / rashodovanje */}
+              {stats.writeOffCandidates.length > 0 && (
+                <div className="border border-rose-300 bg-rose-50/70 px-3 py-2 rounded text-[10px] text-rose-950 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold">
+                    Predlog za otpis / rashodovanje opreme: {stats.writeOffCandidates.length} pozicija ({formatQty(stats.writeOffMissingQty)} kom. manjka)
+                  </span>
+                  {showFinancials && (
+                    <span className="font-mono">
+                      Nabavna: <strong>{formatRSD(stats.writeOffPurchaseTotal)}</strong> · Sadašnja: <strong>{formatRSD(stats.writeOffCurrentTotal)}</strong>
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -912,6 +976,90 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
               </div>
             )}
 
+            {/* BLOK 4B: Poseban prilog — Predlog za otpis i rashodovanje opreme */}
+            {stats.writeOffCandidates.length > 0 && (
+              <div className="page-break-inside-avoid">
+                <div className="text-xs font-bold uppercase tracking-wider text-rose-900 mb-1.5">
+                  Predlog za otpis i rashodovanje opreme ({stats.writeOffCandidates.length} pozicija)
+                </div>
+                <table className="w-full border-collapse border border-rose-300 text-[10px]">
+                  <thead>
+                    <tr className="bg-rose-50 text-rose-950 uppercase font-bold border-b border-rose-300">
+                      <th className="p-1.5 border border-rose-300 text-center w-8">#</th>
+                      <th className="p-1.5 border border-rose-300 text-left w-22">Šifra</th>
+                      <th className="p-1.5 border border-rose-300 text-left">Naziv opreme</th>
+                      <th className="p-1.5 border border-rose-300 text-left w-28">Radna jedinica</th>
+                      <th className="p-1.5 border border-rose-300 text-center w-10">JM</th>
+                      <th className="p-1.5 border border-rose-300 text-center w-13">Knjig.</th>
+                      <th className="p-1.5 border border-rose-300 text-center w-13">Popis.</th>
+                      <th className="p-1.5 border border-rose-300 text-center w-15">Za otpis</th>
+                      {showFinancials && (
+                        <>
+                          <th className="p-1.5 border border-rose-300 text-right w-22">Nabavna vr.</th>
+                          <th className="p-1.5 border border-rose-300 text-right w-22">Sadašnja vr.</th>
+                        </>
+                      )}
+                      <th className="p-1.5 border border-rose-300 text-left w-36">Napomena / Razlog</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {stats.writeOffCandidates.map((item, idx) => {
+                      const l = item.line;
+                      const asset = l.assets;
+                      const expected = Number(l.expected_qty || 0);
+                      const counted = Number(l.counted_qty || 0);
+                      const wuLabel = asset?.work_units ? formatWorkUnitLabel(asset.work_units) : "—";
+                      return (
+                        <tr key={`wo-${l.id}`} className="border-b border-rose-200 bg-white">
+                          <td className="p-1.5 border border-rose-200 text-center text-slate-500">{idx + 1}</td>
+                          <td className="p-1.5 border border-rose-200 font-mono font-bold text-slate-800">{asset?.code || "—"}</td>
+                          <td className="p-1.5 border border-rose-200">
+                            <div className="font-bold text-slate-900">{asset?.name || "Nepoznat artikal"}</div>
+                            {asset?.serial_number && (
+                              <div className="text-[9px] text-slate-500 font-mono">S/N: {asset.serial_number}</div>
+                            )}
+                          </td>
+                          <td className="p-1.5 border border-rose-200 text-slate-700">{wuLabel}</td>
+                          <td className="p-1.5 border border-rose-200 text-center font-mono uppercase">{asset?.unit || "kom"}</td>
+                          <td className="p-1.5 border border-rose-200 text-center font-mono">{formatQty(expected)}</td>
+                          <td className="p-1.5 border border-rose-200 text-center font-mono">{formatQty(counted)}</td>
+                          <td className="p-1.5 border border-rose-200 text-center font-mono font-bold text-rose-700">
+                            {formatQty(item.missingQty)}
+                          </td>
+                          {showFinancials && (
+                            <>
+                              <td className="p-1.5 border border-rose-200 text-right font-mono">{formatRSD(item.purchaseVal)}</td>
+                              <td className="p-1.5 border border-rose-200 text-right font-mono">{formatRSD(item.currentVal)}</td>
+                            </>
+                          )}
+                          <td className="p-1.5 border border-rose-200 text-slate-700 italic">
+                            {l.note || "Utvrđen manjak po popisu"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-rose-50 font-bold border-t-2 border-rose-300 text-rose-950">
+                      <td colSpan={7} className="p-1.5 border border-rose-300 text-right uppercase text-[9px]">
+                        Ukupno predloženo za otpis / rashod:
+                      </td>
+                      <td className="p-1.5 border border-rose-300 text-center font-mono text-rose-700">
+                        {formatQty(stats.writeOffMissingQty)}
+                      </td>
+                      {showFinancials && (
+                        <>
+                          <td className="p-1.5 border border-rose-300 text-right font-mono">{formatRSD(stats.writeOffPurchaseTotal)}</td>
+                          <td className="p-1.5 border border-rose-300 text-right font-mono">{formatRSD(stats.writeOffCurrentTotal)}</td>
+                        </>
+                      )}
+                      <td className="p-1.5 border border-rose-300" />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+
             {/* BLOK 5: Zaključak komisije i potpisi */}
             <div className="pt-5 border-t border-slate-300 mt-6 page-break-inside-avoid space-y-5">
               <div>
@@ -927,6 +1075,14 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
                     Komisija za popis ovim potvrđuje da je izvršila fizičko brojanje i utvrđivanje stvarnog stanja opreme
                     (kombinacijom QR/barkod skeniranja i ručne provere na terenu), te da su svi podaci uneti u ovaj zapisnik
                     tačni, potpuni i verodostojni.
+                    {stats.writeOffCandidates.length > 0 && (
+                      <>
+                        {" "}Za {stats.writeOffCandidates.length} pozicija kod kojih je utvrđen manjak (ukupno{" "}
+                        {formatQty(stats.writeOffMissingQty)} kom.) i koje nisu na aktivnom reversu niti servisu, komisija
+                        predlaže pokretanje postupka otpisa / rashodovanja i dostavljanje zapisnika rukovodstvu i računovodstvu
+                        na konačnu odluku.
+                      </>
+                    )}
                   </p>
                 )}
               </div>

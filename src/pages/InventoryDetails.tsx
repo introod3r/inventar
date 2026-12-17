@@ -71,6 +71,7 @@ import { toast } from "sonner";
 import { exportCsv } from "@/lib/csv";
 import { playScanSuccess, playScanError } from "@/lib/sound";
 import { formatDateTime, formatQty } from "@/lib/format";
+import { getAuditLineResolution } from "@/lib/status";
 
 function QuantityNumberInput({
   value,
@@ -383,7 +384,8 @@ export default function InventoryDetails() {
   const [reportOpen, setReportOpen] = useState(false);
   const [completeOpen, setCompleteOpen] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
-  const [reconcileQuantities, setReconcileQuantities] = useState(false);
+  const [proposeWriteOff, setProposeWriteOff] = useState(true);
+  const [reconcileSurpluses, setReconcileSurpluses] = useState(false);
   const [addAssetOpen, setAddAssetOpen] = useState(false);
   const [assetSearchQuery, setAssetSearchQuery] = useState("");
 
@@ -772,10 +774,53 @@ export default function InventoryDetails() {
     onError: (e) => toast.error((e as Error).message),
   });
 
-  // Mutation: Complete Audit & Reconcile
+  // Mutation: Complete Audit & Propose Write-Offs (never zeroes out or deletes missing assets!)
   const completeMut = useMutation({
     mutationFn: async () => {
-      // 1) Mark inventory as completed
+      // 1) Optionally annotate unexplained missing lines as Write-Off Proposals in the audit log
+      if (proposeWriteOff && lines) {
+        const missingCandidates = lines.filter((l) => {
+          const e = Number(l.expected_qty ?? 0);
+          const c = Number(l.counted_qty ?? 0);
+          if (c >= e) return false;
+          const st = l.assets?.status;
+          if (st === "at_event" || st === "in_transit" || st === "reserved" || st === "in_service") {
+            return false;
+          }
+          const noteLower = (l.note || "").toLowerCase();
+          return !noteLower.includes("otpis") && !noteLower.includes("rashod");
+        });
+
+        for (const l of missingCandidates) {
+          const e = Number(l.expected_qty ?? 0);
+          const c = Number(l.counted_qty ?? 0);
+          const missQty = Math.round((e - c) * 1000) / 1000;
+          const unit = l.assets?.unit || "kom";
+          const tag = `Predlog za otpis / rashodovanje (manjak: ${formatQty(missQty)} ${unit})`;
+          const nextNote = l.note ? `${l.note} · ${tag}` : tag;
+          const { error: noteErr } = await supabase
+            .from("inventory_lines")
+            .update({ note: nextNote })
+            .eq("id", l.id);
+          if (noteErr) throw noteErr;
+        }
+      }
+
+      // 2) Optionally update catalog quantities ONLY for physical surpluses (never zero-out missing stock)
+      if (reconcileSurpluses && lines) {
+        const surplusLines = lines.filter(
+          (l) => l.assets?.id && Number(l.counted_qty ?? 0) > Number(l.expected_qty ?? 0)
+        );
+        for (const l of surplusLines) {
+          const { error: qtyErr } = await supabase
+            .from("assets")
+            .update({ quantity: Math.max(0, Number(l.counted_qty ?? 0)) })
+            .eq("id", l.assets!.id);
+          if (qtyErr) throw qtyErr;
+        }
+      }
+
+      // 3) Mark inventory as completed
       const { error } = await supabase
         .from("inventories")
         .update({
@@ -784,28 +829,15 @@ export default function InventoryDetails() {
         })
         .eq("id", inventoryId!);
       if (error) throw error;
-
-      // 2) Optionally reconcile catalog quantities to counted_qty for mismatched lines
-      if (reconcileQuantities && lines) {
-        const diffLines = lines.filter(
-          (l) => l.assets?.id && Number(l.counted_qty ?? 0) !== Number(l.expected_qty ?? 0)
-        );
-        for (const l of diffLines) {
-          const { error: qtyErr } = await supabase
-            .from("assets")
-            .update({ quantity: Math.max(0, Number(l.counted_qty ?? 0)) })
-            .eq("id", l.assets!.id);
-          if (qtyErr) throw qtyErr;
-        }
-      }
     },
     onSuccess: () => {
-      toast.success("Popis je uspešno zaključen i sravnjen!");
+      toast.success("Popis je uspešno zaključen! Otvaram zapisnik...");
       setCompleteOpen(false);
-      setReportOpen(true);
       qc.invalidateQueries({ queryKey: ["inventory", inventoryId!] });
+      qc.invalidateQueries({ queryKey: ["inventory-lines", inventoryId!] });
       qc.invalidateQueries({ queryKey: ["inventories"] });
       qc.invalidateQueries({ queryKey: ["assets"] });
+      setReportOpen(true);
     },
     onError: (e) => toast.error((e as Error).message),
   });
@@ -865,6 +897,7 @@ export default function InventoryDetails() {
     progress,
     uncountedLinesCount,
     missingLinesCount,
+    unexplainedMissingLinesCount,
     foundLinesCount,
     surplusLinesCount,
   } = useMemo(() => {
@@ -877,6 +910,7 @@ export default function InventoryDetails() {
         progress: 0,
         uncountedLinesCount: 0,
         missingLinesCount: 0,
+        unexplainedMissingLinesCount: 0,
         foundLinesCount: 0,
         surplusLinesCount: 0,
       };
@@ -887,6 +921,7 @@ export default function InventoryDetails() {
     let surplus = 0;
     let uncountedLines = 0;
     let missingLines = 0;
+    let unexplainedMissingLines = 0;
     let foundLines = 0;
     let surplusLines = 0;
 
@@ -901,6 +936,10 @@ export default function InventoryDetails() {
       if (c < e) {
         missing += e - c;
         missingLines += 1;
+        const st = l.assets?.status;
+        if (st !== "at_event" && st !== "in_transit" && st !== "reserved" && st !== "in_service") {
+          unexplainedMissingLines += 1;
+        }
       } else if (c > e) {
         surplus += c - e;
         surplusLines += 1;
@@ -918,6 +957,7 @@ export default function InventoryDetails() {
       progress: prog,
       uncountedLinesCount: uncountedLines,
       missingLinesCount: missingLines,
+      unexplainedMissingLinesCount: unexplainedMissingLines,
       foundLinesCount: foundLines,
       surplusLinesCount: surplusLines,
     };
@@ -1454,6 +1494,17 @@ export default function InventoryDetails() {
                   { header: "Očekivano", value: (l) => formatQty(l.expected_qty ?? 0) },
                   { header: "Popisano", value: (l) => formatQty(l.counted_qty ?? 0) },
                   { header: "Razlika", value: (l) => formatQty(Number(l.counted_qty ?? 0) - Number(l.expected_qty ?? 0)) },
+                  {
+                    header: "Predlog komisije",
+                    value: (l) =>
+                      getAuditLineResolution({
+                        expectedQty: Number(l.expected_qty ?? 0),
+                        countedQty: Number(l.counted_qty ?? 0),
+                        assetStatus: l.assets?.status,
+                        note: l.note,
+                        auditCompleted: isCompleted,
+                      }).label,
+                  },
                   { header: "Napomena", value: (l) => l.note ?? "" },
                 ]);
                 toast.success("CSV izveštaj je uspešno preuzet!");
@@ -2259,19 +2310,49 @@ export default function InventoryDetails() {
               </div>
             </div>
 
-            {(missingLinesCount > 0 || surplusLinesCount > 0) && (
-              <div className="flex items-start space-x-3 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20">
+            {uncountedLinesCount > 0 && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
+                <div>
+                  <strong className="font-bold">Pažnja: {uncountedLinesCount} stavki nije popisano (stanje 0).</strong>
+                  <p className="text-[11px] opacity-90 mt-0.5">
+                    Nepopisani artikli se nikada ne brišu niti uklanjaju sa stanja — ostaju evidentirani u katalogu dok komisija ne odluči o otpisu.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {unexplainedMissingLinesCount > 0 && (
+              <div className="flex items-start space-x-3 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20">
                 <Checkbox
-                  id="reconcile-qty"
-                  checked={reconcileQuantities}
-                  onCheckedChange={(c) => setReconcileQuantities(!!c)}
+                  id="propose-writeoff"
+                  checked={proposeWriteOff}
+                  onCheckedChange={(c) => setProposeWriteOff(!!c)}
                 />
                 <div className="grid gap-1 leading-none">
-                  <label htmlFor="reconcile-qty" className="text-xs font-bold text-foreground cursor-pointer">
-                    Uskladi količine u katalogu opreme prema popisanom stanju
+                  <label htmlFor="propose-writeoff" className="text-xs font-bold text-foreground cursor-pointer">
+                    Predloži nedostajuću opremu za otpis / rashodovanje u zapisniku
                   </label>
                   <p className="text-[11px] text-muted-foreground">
-                    Za {missingLinesCount + surplusLinesCount} stavki sa razlikom promeniće se količina na kartonu artikla (uključujući postavljanje na 0 za nepopisane).
+                    Za {unexplainedMissingLinesCount} stavki sa manjkom (koje nisu na reversu ili servisu) biće upisan predlog za otpis u izveštaj popisa radi odluke komisije i knjigovodstva.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {surplusLinesCount > 0 && (
+              <div className="flex items-start space-x-3 p-3.5 rounded-xl bg-primary/10 border border-primary/20">
+                <Checkbox
+                  id="reconcile-surplus"
+                  checked={reconcileSurpluses}
+                  onCheckedChange={(c) => setReconcileSurpluses(!!c)}
+                />
+                <div className="grid gap-1 leading-none">
+                  <label htmlFor="reconcile-surplus" className="text-xs font-bold text-foreground cursor-pointer">
+                    Uskladi pronađene viškove u katalogu opreme
+                  </label>
+                  <p className="text-[11px] text-muted-foreground">
+                    Povećaće količinu na kartonu za {surplusLinesCount} stavki gde je fizički pronađeno više od očekivanog stanja.
                   </p>
                 </div>
               </div>
@@ -2373,12 +2454,30 @@ export default function InventoryDetails() {
             <div className="space-y-3 py-2 text-xs">
               <p className="font-semibold text-foreground">{editingNoteLine.name}</p>
               <Input
-                placeholder="npr. Nađeno bez kutije, oštećen konektor..."
+                placeholder="npr. Predlog za otpis / rashodovanje, oštećeno..."
                 value={editingNoteLine.note}
                 onChange={(e) =>
                   setEditingNoteLine({ ...editingNoteLine, note: e.target.value })
                 }
               />
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  "Predlog za otpis / rashodovanje",
+                  "Naknadno proveriti",
+                  "Na događaju / kod zakupca",
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() =>
+                      setEditingNoteLine({ ...editingNoteLine, note: preset })
+                    }
+                    className="px-2 py-1 rounded-md text-[11px] bg-muted hover:bg-accent border border-border text-muted-foreground hover:text-foreground transition cursor-pointer"
+                  >
+                    + {preset}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <DialogFooter>
