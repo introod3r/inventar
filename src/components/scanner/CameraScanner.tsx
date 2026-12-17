@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback, type ReactNode } from "react";
 import { BrowserMultiFormatReader } from "@zxing/browser";
 import { DecodeHintType, BarcodeFormat } from "@zxing/library";
 import {
@@ -43,6 +43,7 @@ export function CameraScanner({
   autoStart = false,
   lastScannedLabel = null,
   muteAudioFeedback = false,
+  fullscreenHud = null,
 }: {
   onScan: (r: ScanResult) => void;
   paused?: boolean;
@@ -52,6 +53,7 @@ export function CameraScanner({
   autoStart?: boolean;
   lastScannedLabel?: string | null;
   muteAudioFeedback?: boolean;
+  fullscreenHud?: ReactNode;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -627,8 +629,8 @@ export function CameraScanner({
               }`}
             />
 
-            {/* Live Last Scanned Toast Inside Viewfinder (ideal for fullscreen / mobile) */}
-            {lastScannedLabel && (
+            {/* Live Last Scanned Toast Inside Viewfinder (shown when no custom fullscreenHud overrides it) */}
+            {lastScannedLabel && !(fullscreen && fullscreenHud) && (
               <div className="absolute top-[max(0.75rem,env(safe-area-inset-top,0px))] left-3 right-16 z-20 pointer-events-none">
                 <div className="inline-flex items-center gap-2 max-w-full bg-emerald-600/90 text-white backdrop-blur-md px-3 py-1.5 rounded-full text-xs font-semibold shadow-lg border border-emerald-400/40 truncate">
                   <span className="w-2 h-2 rounded-full bg-white shrink-0" />
@@ -638,7 +640,11 @@ export function CameraScanner({
             )}
 
             {/* HUD Viewfinder Overlay */}
-            <div className="absolute inset-0 pointer-events-none flex items-center justify-center p-4 sm:p-6">
+            <div
+              className={`absolute inset-0 pointer-events-none flex items-center justify-center p-4 sm:p-6 ${
+                fullscreen && fullscreenHud ? "pb-44 pt-16" : ""
+              }`}
+            >
               <div
                 className={`${
                   compact ? "w-[min(58%,11rem)]" : "w-[min(68%,15.5rem)]"
@@ -684,7 +690,7 @@ export function CameraScanner({
             )}
 
             {/* Quick Floating HUD Overlay Controls (44x44px mobile touch targets) */}
-            <div className="absolute top-[max(0.75rem,env(safe-area-inset-top,0px))] right-3 flex flex-col gap-2 z-20">
+            <div className="absolute top-[max(0.75rem,env(safe-area-inset-top,0px))] right-3 flex flex-col gap-2 z-30">
               {torchSupported && (
                 <Button
                   type="button"
@@ -761,7 +767,11 @@ export function CameraScanner({
             {/* Quick Zoom Multiplier Bar on Viewfinder */}
             {zoomRange && (
               <div
-                className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 bg-black/75 backdrop-blur-md px-1.5 py-1 rounded-full flex items-center gap-1 border border-white/15 z-20"
+                className={`absolute bg-black/75 backdrop-blur-md px-1.5 py-1 rounded-full flex items-center gap-1 border border-white/15 z-20 ${
+                  fullscreen && fullscreenHud
+                    ? "top-[max(4.6rem,calc(env(safe-area-inset-top,0px)+4.1rem))] left-3"
+                    : "bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2"
+                }`}
                 onClick={(e) => e.stopPropagation()}
               >
                 {[1, 1.5, 2, 3].map((z) => {
@@ -782,6 +792,14 @@ export function CameraScanner({
                     </button>
                   );
                 })}
+              </div>
+            )}
+            {fullscreen && fullscreenHud && (
+              <div
+                className="absolute inset-0 pointer-events-none z-20"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {fullscreenHud}
               </div>
             )}
           </>

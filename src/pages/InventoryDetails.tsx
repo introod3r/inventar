@@ -60,8 +60,10 @@ import {
   Building2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ListChecks,
   ScanLine,
+  Maximize2,
 } from "lucide-react";
 import { CameraScanner } from "@/components/scanner/CameraScanner";
 import { InventoryPrintReport, type InventoryReportLine } from "@/components/inventory/InventoryPrintReport";
@@ -342,6 +344,7 @@ export default function InventoryDetails() {
   // Scanning & Continuous Audit Session State
   const [scanning, setScanning] = useState(false);
   const [scannerFullscreen, setScannerFullscreen] = useState(false);
+  const [hudExpanded, setHudExpanded] = useState(false);
   const [continuousMode, setContinuousMode] = useState(true);
   const [scanPaused, setScanPaused] = useState(false);
   const [batchLimit, setBatchLimit] = useState<number>(50); // Optimal default: 50 scans per batch (0 = unlimited)
@@ -597,10 +600,8 @@ export default function InventoryDetails() {
 
       if (!continuousMode) {
         setScanPaused(true);
-        setScannerFullscreen(false);
       } else if (batchLimit > 0 && nextSessionTotal >= batchLimit) {
         setScanPaused(true);
-        setScannerFullscreen(false);
         toast.info(`Dostignut limit serije od ${batchLimit} skenova. Proverite spisak i nastavite sledeću seriju.`);
       }
     },
@@ -1277,6 +1278,55 @@ export default function InventoryDetails() {
     [scanning]
   );
 
+  const openCameraScanner = useCallback((preferFullscreen: boolean) => {
+    setMobilePane("scan");
+    setScanPaused(false);
+    setScanErrorMsg(null);
+    setScanning(true);
+    setScannerFullscreen(preferFullscreen);
+  }, []);
+
+  const closeCameraScanner = useCallback(() => {
+    setScanning(false);
+    setScannerFullscreen(false);
+    setHudExpanded(false);
+  }, []);
+
+  const handleSessionMatch = useCallback(
+    (it: { assetId: string; lineId: string; expectedQty: number }) => {
+      updateQtyMut.mutate({ lineId: it.lineId, newQty: it.expectedQty });
+      setSessionItems((prev) =>
+        prev.map((row) =>
+          row.assetId === it.assetId ? { ...row, totalCounted: it.expectedQty } : row
+        )
+      );
+    },
+    [updateQtyMut]
+  );
+
+  const handleSessionStep = useCallback(
+    (it: { assetId: string; lineId: string; totalCounted: number }, delta: 1 | -1) => {
+      if (delta === -1 && it.totalCounted <= 0) return;
+      const nextTotal = Math.max(0, Math.round((it.totalCounted + delta) * 1000) / 1000);
+      updateQtyMut.mutate({ lineId: it.lineId, newQty: nextTotal });
+      setSessionTotalScans((c) => Math.max(0, c + delta));
+      setSessionItems((prev) =>
+        prev
+          .map((row) =>
+            row.assetId === it.assetId
+              ? {
+                  ...row,
+                  sessionCount: Math.max(0, row.sessionCount + delta),
+                  totalCounted: nextTotal,
+                }
+              : row
+          )
+          .filter((row) => row.sessionCount > 0)
+      );
+    },
+    [updateQtyMut]
+  );
+
   const visibleFlatLines = useMemo(() => filteredLines.slice(0, visibleLimit), [filteredLines, visibleLimit]);
   const remainingFlatCount = Math.max(0, filteredLines.length - visibleFlatLines.length);
 
@@ -1341,17 +1391,12 @@ export default function InventoryDetails() {
                   variant={scanning ? "destructive" : "default"}
                   className="h-8 px-2.5 text-xs gap-1.5"
                   onClick={() => {
-                    setMobilePane("scan");
-                    setScanning((s) => {
-                      const next = !s;
-                      if (next) {
-                        setScanPaused(false);
-                        setScanErrorMsg(null);
-                      } else {
-                        setScannerFullscreen(false);
-                      }
-                      return next;
-                    });
+                    if (scanning) {
+                      closeCameraScanner();
+                    } else {
+                      const isMobileViewport = typeof window !== "undefined" && window.innerWidth < 1024;
+                      openCameraScanner(isMobileViewport);
+                    }
                   }}
                 >
                   {scanning ? <X className="h-3.5 w-3.5" /> : <Camera className="h-3.5 w-3.5" />}
@@ -1633,9 +1678,43 @@ export default function InventoryDetails() {
       {isEditable && (
         <div className={`space-y-4 mb-6 ${mobilePane === "list" ? "hidden lg:block" : "block"}`}>
           <Card className="glass-card border-primary/30">
-            <CardContent className="p-4 md:p-5">
-              <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3">
-                {/* Laser Barcode / USB Wedge Scanner Form */}
+            <CardContent className="p-3.5 sm:p-4 md:p-5 space-y-3">
+              {/* Mobile-First Camera HUD Launcher */}
+              <div className="lg:hidden space-y-2">
+                <Button
+                  type="button"
+                  onClick={() => openCameraScanner(true)}
+                  className="w-full h-12 text-sm font-bold gap-2.5 shadow-lg shadow-primary/20"
+                >
+                  <Maximize2 className="h-4 w-4" />
+                  Fullscreen Kamera (HUD skener)
+                </Button>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant={scanning && !scannerFullscreen ? "destructive" : "secondary"}
+                    onClick={() => (scanning && !scannerFullscreen ? closeCameraScanner() : openCameraScanner(false))}
+                    className="h-10 text-xs gap-1.5"
+                  >
+                    {scanning && !scannerFullscreen ? <X className="h-3.5 w-3.5" /> : <Camera className="h-3.5 w-3.5 text-primary" />}
+                    {scanning && !scannerFullscreen ? "Ugasi kameru" : "Kamera u prozoru"}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setAddAssetOpen(true)}
+                    className="h-10 text-xs gap-1.5"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Vanredna stavka
+                  </Button>
+                </div>
+              </div>
+
+              {/* Desktop Row (Laser Barcode + Camera + Fullscreen + Unlisted) */}
+              <div className="hidden lg:flex items-center gap-3">
                 <form onSubmit={handleBarcodeSubmit} className="flex-1 flex items-center gap-2">
                   <div className="relative flex-1">
                     <Barcode className="absolute left-3.5 top-1/2 -translate-y-1/2 h-5 w-5 text-primary" />
@@ -1653,28 +1732,26 @@ export default function InventoryDetails() {
                   </Button>
                 </form>
 
-                {/* Camera Toggle Button */}
                 <Button
                   variant={scanning ? "destructive" : "secondary"}
-                  onClick={() => {
-                    setScanning((s) => {
-                      const next = !s;
-                      if (next) {
-                        setScanPaused(false);
-                        setScanErrorMsg(null);
-                      } else {
-                        setScannerFullscreen(false);
-                      }
-                      return next;
-                    });
-                  }}
+                  onClick={() => (scanning ? closeCameraScanner() : openCameraScanner(false))}
                   className="h-11 gap-2 shrink-0"
                 >
                   {scanning ? <X className="h-4 w-4" /> : <Camera className="h-4 w-4 text-primary" />}
                   {scanning ? "Ugasi kameru" : "Kamera skener"}
                 </Button>
 
-                {/* Add Unlisted Asset Button */}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => openCameraScanner(true)}
+                  className="h-11 gap-2 shrink-0"
+                  title="Otvori kameru preko celog ekrana sa HUD prikazom"
+                >
+                  <Maximize2 className="h-4 w-4 text-primary" />
+                  HUD
+                </Button>
+
                 <Button
                   variant="outline"
                   onClick={() => setAddAssetOpen(true)}
@@ -1686,7 +1763,7 @@ export default function InventoryDetails() {
               </div>
 
               {/* Manual Search & Count (For Equipment Without QR Stickers) */}
-              <div className="pt-3 mt-3 border-t border-border/60 space-y-2.5">
+              <div className="pt-3 border-t border-border/60 space-y-2.5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="relative flex-1">
                     <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -1711,7 +1788,7 @@ export default function InventoryDetails() {
                   <button
                     type="button"
                     onClick={() => setMarkManualWithoutQr((v) => !v)}
-                    className={`px-3 h-10 rounded-md text-xs font-medium border transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                    className={`px-3 h-9 sm:h-10 rounded-md text-xs font-medium border transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
                       markManualWithoutQr
                         ? "bg-primary/10 border-primary/30 text-primary"
                         : "bg-background/60 border-border text-muted-foreground hover:text-foreground"
@@ -1736,6 +1813,22 @@ export default function InventoryDetails() {
                   </div>
                 )}
               </div>
+
+              {/* Compact Mobile USB / Bluetooth Laser Scanner Input */}
+              <form onSubmit={handleBarcodeSubmit} className="lg:hidden pt-2 border-t border-border/50 flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Barcode className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    value={barcodeInput}
+                    onChange={(e) => setBarcodeInput(e.target.value)}
+                    placeholder="Ručni unos šifre ili BT barkod čitač..."
+                    className="pl-9 h-9 bg-background/60 text-xs font-mono"
+                  />
+                </div>
+                <Button type="submit" size="sm" variant="secondary" className="h-9 px-3 text-xs shrink-0" disabled={!barcodeInput.trim() || scanMut.isPending}>
+                  Potvrdi
+                </Button>
+              </form>
             </CardContent>
           </Card>
 
@@ -1832,6 +1925,241 @@ export default function InventoryDetails() {
                         onToggleFullscreen={() => setScannerFullscreen((f) => !f)}
                         lastScannedLabel={lastScannedLabel}
                         muteAudioFeedback={true}
+                        fullscreenHud={
+                          <div className="h-full flex flex-col justify-between p-3 pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+                            {/* Top Glass Status Capsule (leaves right-16 clear for camera hardware rail) */}
+                            <div className="mr-14 pointer-events-auto">
+                              <div className="bg-slate-950/75 backdrop-blur-xl border border-white/15 rounded-2xl px-3 py-2 text-white shadow-xl space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className={`w-2 h-2 rounded-full shrink-0 ${
+                                        scanPaused ? "bg-amber-400" : "bg-emerald-400 animate-pulse"
+                                      }`}
+                                    />
+                                    <span className="text-xs font-bold truncate">{inv.name}</span>
+                                  </div>
+                                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-white/10 text-emerald-300 shrink-0">
+                                    Serija: {sessionTotalScans}
+                                    {batchLimit > 0 ? `/${batchLimit}` : ""}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <div className="flex-1 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                                    <div
+                                      className="h-full bg-emerald-400 transition-all duration-300"
+                                      style={{ width: `${progress}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[10px] font-mono text-white/80 shrink-0">
+                                    {progress}% · {formatQty(totalCounted)}/{formatQty(totalExpected)}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Bottom Stack: Alerts + Scanned Equipment Graphical HUD */}
+                            <div className="space-y-2 pointer-events-auto">
+                              {scanErrorMsg && (
+                                <div className="bg-rose-950/90 backdrop-blur-md border border-rose-400/40 rounded-xl px-3 py-2 text-xs text-rose-100 flex items-center justify-between gap-2 shadow-lg">
+                                  <span className="truncate">{scanErrorMsg}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setScanErrorMsg(null)}
+                                    className="p-1 text-rose-200 hover:text-white cursor-pointer"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              )}
+
+                              {scanPaused && (
+                                <div className="bg-amber-950/90 backdrop-blur-md border border-amber-400/40 rounded-xl px-3 py-2 text-xs text-amber-100 flex items-center justify-between gap-2 shadow-lg">
+                                  <span className="font-semibold truncate">
+                                    {batchLimit > 0 && sessionTotalScans >= batchLimit
+                                      ? `Serija završena (${sessionTotalScans}/${batchLimit})`
+                                      : "Skener pauziran"}
+                                  </span>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={
+                                      batchLimit > 0 && sessionTotalScans >= batchLimit
+                                        ? handleStartNextBatch
+                                        : () => setScanPaused(false)
+                                    }
+                                    className="h-8 px-3 text-xs bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold gap-1 shrink-0"
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                    {batchLimit > 0 && sessionTotalScans >= batchLimit ? "Nova serija" : "Nastavi"}
+                                  </Button>
+                                </div>
+                              )}
+
+                              {/* Scanned Equipment HUD Card */}
+                              <div className="bg-slate-950/85 backdrop-blur-xl border border-white/15 rounded-2xl p-3 text-white shadow-2xl space-y-2.5">
+                                {sessionItems[0] ? (
+                                  (() => {
+                                    const latest = sessionItems[0];
+                                    const itemPct =
+                                      latest.expectedQty > 0
+                                        ? Math.min(100, Math.round((latest.totalCounted / latest.expectedQty) * 100))
+                                        : 100;
+                                    return (
+                                      <div className="space-y-2 border-l-4 border-emerald-400 pl-2.5">
+                                        <div className="flex items-start justify-between gap-2">
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                                              <span className="font-bold text-cyan-300">{latest.code}</span>
+                                              <span className="text-white/50">· {latest.lastScannedAt}</span>
+                                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 font-bold text-[10px]">
+                                                +{latest.sessionCount}x
+                                              </span>
+                                            </div>
+                                            <div className="font-bold text-sm text-white leading-snug line-clamp-2 mt-0.5">
+                                              {latest.name}
+                                            </div>
+                                          </div>
+                                          <div className="text-right font-mono shrink-0">
+                                            <div className="text-sm font-black text-emerald-400">
+                                              {formatQty(latest.totalCounted)}
+                                              {latest.expectedQty > 0 && (
+                                                <span className="text-white/60 font-normal">/{formatQty(latest.expectedQty)}</span>
+                                              )}
+                                            </div>
+                                            <div className="text-[10px] text-white/50 uppercase">{latest.unit}</div>
+                                          </div>
+                                        </div>
+
+                                        <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+                                          <div
+                                            className={`h-full transition-all duration-300 ${
+                                              latest.totalCounted > latest.expectedQty && latest.expectedQty > 0
+                                                ? "bg-amber-400"
+                                                : "bg-emerald-400"
+                                            }`}
+                                            style={{ width: `${itemPct}%` }}
+                                          />
+                                        </div>
+
+                                        <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                                          <div className="flex items-center gap-1.5">
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              variant="secondary"
+                                              className="h-8 px-2.5 text-xs bg-white/10 hover:bg-rose-500/30 text-white border border-white/15"
+                                              onClick={() => handleSessionStep(latest, -1)}
+                                            >
+                                              <Minus className="h-3.5 w-3.5 mr-0.5" /> 1
+                                            </Button>
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              variant="secondary"
+                                              className="h-8 px-2.5 text-xs bg-white/10 hover:bg-emerald-500/30 text-white border border-white/15"
+                                              onClick={() => handleSessionStep(latest, 1)}
+                                            >
+                                              <Plus className="h-3.5 w-3.5 mr-0.5" /> 1
+                                            </Button>
+                                          </div>
+
+                                          {latest.expectedQty > 1 && latest.totalCounted < latest.expectedQty && (
+                                            <Button
+                                              type="button"
+                                              size="sm"
+                                              className="h-8 px-2.5 text-xs bg-primary text-primary-foreground font-semibold"
+                                              onClick={() => handleSessionMatch(latest)}
+                                            >
+                                              <Check className="h-3.5 w-3.5 mr-1" />
+                                              Sravni ({formatQty(latest.expectedQty)})
+                                            </Button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()
+                                ) : (
+                                  <div className="text-center py-1.5 text-xs text-white/75">
+                                    Uperite kameru u QR kod — skenirana oprema i stanje pojaviće se ovde uživo.
+                                  </div>
+                                )}
+
+                                {/* Expandable Recent Scanned History inside HUD */}
+                                {hudExpanded && sessionItems.length > 1 && (
+                                  <div className="max-h-32 overflow-y-auto border-t border-white/15 pt-2 divide-y divide-white/10 text-[11px]">
+                                    {sessionItems.slice(1, 15).map((it) => (
+                                      <div key={it.assetId} className="py-1.5 flex items-center justify-between gap-2">
+                                        <div className="min-w-0 flex-1">
+                                          <span className="font-mono text-cyan-300 font-semibold mr-1.5">{it.code}</span>
+                                          <span className="text-white/90 truncate">{it.name}</span>
+                                        </div>
+                                        <span className="font-mono text-emerald-300 font-bold shrink-0">
+                                          {formatQty(it.totalCounted)}
+                                          {it.expectedQty > 0 ? `/${formatQty(it.expectedQty)}` : ""}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Bottom Controls Bar */}
+                                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/15">
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setContinuousMode((v) => !v);
+                                        setScanPaused(false);
+                                      }}
+                                      className={`px-2.5 h-8 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                                        continuousMode
+                                          ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-300"
+                                          : "bg-white/10 border-white/15 text-white/80"
+                                      }`}
+                                    >
+                                      {continuousMode ? "Kontinuirano" : "1-po-1"}
+                                    </button>
+
+                                    {sessionItems.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setHudExpanded((e) => !e)}
+                                        className="px-2.5 h-8 rounded-lg text-[11px] font-semibold bg-white/10 hover:bg-white/15 border border-white/15 text-white flex items-center gap-1 cursor-pointer"
+                                      >
+                                        {hudExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+                                        Lista ({sessionItems.length})
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="secondary"
+                                      className="h-8 px-2.5 text-[11px] bg-white/10 hover:bg-white/20 text-white border border-white/15"
+                                      onClick={() => setScanPaused((p) => !p)}
+                                    >
+                                      {scanPaused ? <Play className="h-3 w-3 mr-1 text-emerald-400" /> : <Pause className="h-3 w-3 mr-1 text-amber-400" />}
+                                      {scanPaused ? "Nastavi" : "Pauza"}
+                                    </Button>
+
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="destructive"
+                                      className="h-8 px-2.5 text-[11px]"
+                                      onClick={closeCameraScanner}
+                                    >
+                                      <X className="h-3.5 w-3.5 mr-0.5" /> Zatvori
+                                    </Button>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        }
                       />
                     </div>
 
@@ -1962,16 +2290,7 @@ export default function InventoryDetails() {
                                     size="sm"
                                     className="h-7 px-2 text-[11px] text-primary border-primary/30 hover:bg-primary/10"
                                     title="Potvrdi celu očekivanu količinu"
-                                    onClick={() => {
-                                      updateQtyMut.mutate({ lineId: it.lineId, newQty: it.expectedQty });
-                                      setSessionItems((prev) =>
-                                        prev.map((row) =>
-                                          row.assetId === it.assetId
-                                            ? { ...row, totalCounted: it.expectedQty }
-                                            : row
-                                        )
-                                      );
-                                    }}
+                                    onClick={() => handleSessionMatch(it)}
                                   >
                                     Sravni ({formatQty(it.expectedQty)})
                                   </Button>
@@ -1983,25 +2302,7 @@ export default function InventoryDetails() {
                                   size="sm"
                                   className="h-7 px-2 text-xs text-rose-500 hover:bg-rose-500/10 shrink-0"
                                   title="Umanji za 1 ako je slučajno duplirano"
-                                  onClick={() => {
-                                    if (it.totalCounted <= 0) return;
-                                    const nextTotal = Math.max(0, Math.round((it.totalCounted - 1) * 1000) / 1000);
-                                    updateQtyMut.mutate({ lineId: it.lineId, newQty: nextTotal });
-                                    setSessionTotalScans((c) => Math.max(0, c - 1));
-                                    setSessionItems((prev) =>
-                                      prev
-                                        .map((row) =>
-                                          row.assetId === it.assetId
-                                            ? {
-                                                ...row,
-                                                sessionCount: Math.max(0, row.sessionCount - 1),
-                                                totalCounted: nextTotal,
-                                              }
-                                            : row
-                                        )
-                                        .filter((row) => row.sessionCount > 0)
-                                    );
-                                  }}
+                                  onClick={() => handleSessionStep(it, -1)}
                                 >
                                   <Minus className="h-3.5 w-3.5 mr-0.5" /> 1
                                 </Button>
