@@ -20,6 +20,8 @@ export default defineConfig({
     mkcert(),
     VitePWA({
       registerType: 'autoUpdate',
+      injectRegister: 'inline',
+      filename: 'sw-app.js',
       includeAssets: ['favicon.svg'],
       manifest: {
         name: 'Inventar App',
@@ -42,6 +44,9 @@ export default defineConfig({
         ]
       },
       workbox: {
+        cleanupOutdatedCaches: true,
+        clientsClaim: true,
+        skipWaiting: true,
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
       }
     })
