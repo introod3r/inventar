@@ -57,9 +57,10 @@ export function CameraScanner({
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const reticleRef = useRef<HTMLDivElement>(null);
+  const roiCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const trackRef = useRef<MediaStreamTrack | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const zxingControlsRef = useRef<{ stop: () => void } | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const isScanningRef = useRef<boolean>(false);
   const lastCodeTimeRef = useRef<{ code: string; time: number } | null>(null);
@@ -379,14 +380,6 @@ export function CameraScanner({
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
     }
-    if (zxingControlsRef.current) {
-      try {
-        zxingControlsRef.current.stop();
-      } catch {
-        // ignore
-      }
-      zxingControlsRef.current = null;
-    }
 
     (async () => {
       try {
@@ -473,13 +466,60 @@ export function CameraScanner({
           triggerRefocus();
         }
 
+        // Extract exact ROI matching the center reticle square (accounts for object-cover & HUD offset)
+        const getReticleSource = (video: HTMLVideoElement): HTMLCanvasElement | HTMLVideoElement => {
+          const reticle = reticleRef.current;
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          if (!reticle || !vw || !vh) return video;
+
+          const vRect = video.getBoundingClientRect();
+          const rRect = reticle.getBoundingClientRect();
+          if (vRect.width <= 0 || vRect.height <= 0 || rRect.width <= 0 || rRect.height <= 0) {
+            return video;
+          }
+
+          const scale = Math.max(vRect.width / vw, vRect.height / vh);
+          const renderedW = vw * scale;
+          const renderedH = vh * scale;
+          const offsetX = (renderedW - vRect.width) / 2;
+          const offsetY = (renderedH - vRect.height) / 2;
+
+          // Small 4% tolerance around the visible brackets so codes touching the edge still scan
+          const padX = rRect.width * 0.04;
+          const padY = rRect.height * 0.04;
+          const sx = Math.max(0, Math.floor((rRect.left - vRect.left - padX + offsetX) / scale));
+          const sy = Math.max(0, Math.floor((rRect.top - vRect.top - padY + offsetY) / scale));
+          const sw = Math.min(vw - sx, Math.ceil((rRect.width + padX * 2) / scale));
+          const sh = Math.min(vh - sy, Math.ceil((rRect.height + padY * 2) / scale));
+          if (sw < 32 || sh < 32) return video;
+
+          const maxDim = 640;
+          const outScale = Math.min(1, maxDim / Math.max(sw, sh));
+          const cw = Math.max(32, Math.round(sw * outScale));
+          const ch = Math.max(32, Math.round(sh * outScale));
+
+          if (!roiCanvasRef.current) {
+            roiCanvasRef.current = document.createElement("canvas");
+          }
+          const canvas = roiCanvasRef.current;
+          if (canvas.width !== cw) canvas.width = cw;
+          if (canvas.height !== ch) canvas.height = ch;
+
+          const ctx = canvas.getContext("2d", { willReadFrequently: true });
+          if (!ctx) return video;
+          ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch);
+          return canvas;
+        };
+
         // Check for native BarcodeDetector API
         const BarcodeDetectorClass =
           typeof window !== "undefined" && "BarcodeDetector" in window ? window.BarcodeDetector : null;
 
+        let nativeDetector: BarcodeDetectorInstance | null = null;
         if (BarcodeDetectorClass) {
           try {
-            const detector = new BarcodeDetectorClass({
+            nativeDetector = new BarcodeDetectorClass({
               formats: [
                 "qr_code",
                 "code_128",
@@ -494,72 +534,69 @@ export function CameraScanner({
                 "aztec",
               ],
             });
-
-            setIsHardwareAccelerated(true);
-            isScanningRef.current = true;
-
-            let lastScanTime = 0;
-            const scanLoop = async () => {
-              if (cancelled || !isScanningRef.current) return;
-              const video = videoRef.current;
-              const now = performance.now();
-
-              // Throttle detection loop to ~10-12 checks per second (80ms) for high response with low CPU
-              if (video && video.readyState >= 2 && !video.paused && now - lastScanTime >= 80) {
-                lastScanTime = now;
-                try {
-                  const barcodes = await detector.detect(video);
-                  if (barcodes && barcodes.length > 0) {
-                    const detected = barcodes[0];
-                    handleDecoded(detected.rawValue, detected.format);
-                  }
-                } catch {
-                  // Frame capture error, continue
-                }
-              }
-
-              if (!cancelled && isScanningRef.current) {
-                animFrameRef.current = requestAnimationFrame(scanLoop);
-              }
-            };
-
-            animFrameRef.current = requestAnimationFrame(scanLoop);
-            return;
           } catch {
-            // BarcodeDetector instantiation failed, fallback to ZXing below
+            nativeDetector = null;
           }
         }
 
-        // Fallback: @zxing/browser MultiFormatReader
-        setIsHardwareAccelerated(false);
-        const hints = new Map();
-        hints.set(DecodeHintType.POSSIBLE_FORMATS, [
-          BarcodeFormat.QR_CODE,
-          BarcodeFormat.CODE_128,
-          BarcodeFormat.CODE_39,
-          BarcodeFormat.EAN_13,
-          BarcodeFormat.EAN_8,
-          BarcodeFormat.UPC_A,
-          BarcodeFormat.UPC_E,
-          BarcodeFormat.DATA_MATRIX,
-          BarcodeFormat.ITF,
-        ]);
-        hints.set(DecodeHintType.TRY_HARDER, true);
+        let zxingReader: BrowserMultiFormatReader | null = null;
+        if (nativeDetector) {
+          setIsHardwareAccelerated(true);
+        } else {
+          setIsHardwareAccelerated(false);
+          const hints = new Map();
+          hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+            BarcodeFormat.QR_CODE,
+            BarcodeFormat.CODE_128,
+            BarcodeFormat.CODE_39,
+            BarcodeFormat.EAN_13,
+            BarcodeFormat.EAN_8,
+            BarcodeFormat.UPC_A,
+            BarcodeFormat.UPC_E,
+            BarcodeFormat.DATA_MATRIX,
+            BarcodeFormat.ITF,
+          ]);
+          hints.set(DecodeHintType.TRY_HARDER, true);
+          zxingReader = new BrowserMultiFormatReader(hints);
+        }
 
-        const reader = new BrowserMultiFormatReader(hints);
-        const controls = await reader.decodeFromStream(
-          stream,
-          videoRef.current!,
-          (result) => {
-            if (result && !cancelled) {
-              const text = result.getText();
-              if (text) {
-                handleDecoded(text, result.getBarcodeFormat()?.toString());
+        isScanningRef.current = true;
+        let lastScanTime = 0;
+        const intervalMs = nativeDetector ? 80 : 110;
+
+        const scanLoop = async () => {
+          if (cancelled || !isScanningRef.current) return;
+          const video = videoRef.current;
+          const now = performance.now();
+
+          if (video && video.readyState >= 2 && !video.paused && now - lastScanTime >= intervalMs) {
+            lastScanTime = now;
+            try {
+              const source = getReticleSource(video);
+              if (nativeDetector) {
+                const barcodes = await nativeDetector.detect(source);
+                if (barcodes && barcodes.length > 0) {
+                  const detected = barcodes[0];
+                  handleDecoded(detected.rawValue, detected.format);
+                }
+              } else if (zxingReader && source instanceof HTMLCanvasElement) {
+                const result = zxingReader.decodeFromCanvas(source);
+                const text = result?.getText();
+                if (text) {
+                  handleDecoded(text, result.getBarcodeFormat()?.toString());
+                }
               }
+            } catch {
+              // NotFoundException or frame error — continue scanning
             }
           }
-        );
-        zxingControlsRef.current = controls;
+
+          if (!cancelled && isScanningRef.current) {
+            animFrameRef.current = requestAnimationFrame(scanLoop);
+          }
+        };
+
+        animFrameRef.current = requestAnimationFrame(scanLoop);
       } catch (e) {
         const err = e as Error;
         setError(err.message ?? "Greška pri radu sa kamerom.");
@@ -572,14 +609,6 @@ export function CameraScanner({
       if (animFrameRef.current) {
         cancelAnimationFrame(animFrameRef.current);
         animFrameRef.current = null;
-      }
-      if (zxingControlsRef.current) {
-        try {
-          zxingControlsRef.current.stop();
-        } catch {
-          // ignore
-        }
-        zxingControlsRef.current = null;
       }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
@@ -646,6 +675,7 @@ export function CameraScanner({
               }`}
             >
               <div
+                ref={reticleRef}
                 className={`${
                   compact ? "w-[min(58%,11rem)]" : "w-[min(68%,15.5rem)]"
                 } aspect-square relative rounded-3xl transition-all duration-300 ${
