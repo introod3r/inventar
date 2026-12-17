@@ -6,7 +6,11 @@ function createSupabaseClient() {
   // Use import.meta.env for client-side (Vite build-time replacement)
   // Fall back to process.env for SSR (server-side rendering)
   const processEnv = typeof process !== 'undefined' ? process.env : undefined;
-  const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || processEnv?.SUPABASE_URL;
+  const rawSupabaseUrl = import.meta.env.VITE_SUPABASE_URL || processEnv?.SUPABASE_URL;
+  const SUPABASE_URL =
+    rawSupabaseUrl && rawSupabaseUrl.startsWith('/') && typeof window !== 'undefined'
+      ? `${window.location.origin}${rawSupabaseUrl}`
+      : rawSupabaseUrl;
   const SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || processEnv?.SUPABASE_PUBLISHABLE_KEY;
 
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
