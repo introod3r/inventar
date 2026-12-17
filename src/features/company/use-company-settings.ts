@@ -120,24 +120,33 @@ export function useCompanySettings() {
     queryKey: ["company_settings"],
     queryFn: async () => {
       try {
-        const { data, error } = await (supabase as any)
-          .from("company_settings")
-          .select("*")
-          .eq("id", "default")
-          .maybeSingle();
+        const { data: { session } } = await supabase.auth.getSession();
 
-        if (error) {
-          // If table doesn't exist yet, gracefully use localStorage or defaults
-          return getStoredCompanySettings();
-        }
+        if (session) {
+          const { data, error } = await (supabase as any)
+            .from("company_settings")
+            .select("*")
+            .eq("id", "default")
+            .maybeSingle();
 
-        if (data) {
-          const merged: CompanySettings = {
-            ...DEFAULT_COMPANY_SETTINGS,
-            ...data,
-          };
-          persistCompanySettings(merged);
-          return merged;
+          if (!error && data) {
+            const merged: CompanySettings = {
+              ...DEFAULT_COMPANY_SETTINGS,
+              ...data,
+            };
+            persistCompanySettings(merged);
+            return merged;
+          }
+        } else {
+          // Unauthenticated (/login, Incognito): fetch ONLY safe public visual branding via RPC
+          const { data: rpcData, error: rpcErr } = await (supabase as any).rpc("get_public_branding");
+          const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+          if (!rpcErr && row) {
+            return {
+              ...DEFAULT_COMPANY_SETTINGS,
+              ...row,
+            } as CompanySettings;
+          }
         }
 
         return getStoredCompanySettings();
@@ -145,8 +154,9 @@ export function useCompanySettings() {
         return getStoredCompanySettings();
       }
     },
-    initialData: getStoredCompanySettings(),
-    staleTime: 1000 * 60 * 10, // 10 mins
+    initialData: getStoredCompanySettings,
+    initialDataUpdatedAt: 0,
+    staleTime: 1000 * 60 * 5,
   });
 
   const updateMutation = useMutation({

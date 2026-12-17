@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { PackageSearch, Loader2, Eye, EyeOff } from 'lucide-react';
 import { useCompanySettings } from '@/features/company/use-company-settings';
@@ -15,6 +16,7 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const navigate = useNavigate();
+  const qc = useQueryClient();
 
   useEffect(() => {
     const savedEmail = localStorage.getItem('rememberedEmail');
@@ -45,6 +47,7 @@ export default function Login() {
         } else {
           localStorage.removeItem('rememberedEmail');
         }
+        qc.invalidateQueries({ queryKey: ['company_settings'] });
         navigate('/', { replace: true });
       }
     } else {
