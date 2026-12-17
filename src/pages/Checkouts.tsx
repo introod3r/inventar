@@ -14,6 +14,7 @@ import { ReturnWizard } from "@/components/checkout/ReturnWizard";
 import { ThermalReversDialog } from "@/components/checkout/ThermalReversDialog";
 import { type ThermalReceiptData } from "@/lib/thermal";
 import { generateReversPdf, downloadBlob } from "@/lib/revers-pdf";
+import { buildThermalReceiptData } from "@/lib/checkout-helpers";
 import { exportCsv } from "@/lib/csv";
 import { toast } from "sonner";
 import { ConfirmDelete } from "@/components/common/ConfirmDelete";
@@ -23,11 +24,15 @@ import { CameraScanner, type ScanResult } from "@/components/scanner/CameraScann
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { playScanSuccess } from "@/lib/sound";
 
-type Asset = { id: string; code: string; name: string; serial_number: string | null };
+type Asset = { id: string; code: string; name: string; serial_number: string | null; unit?: string | null };
 type CheckoutRow = {
   id: string;
   asset_id: string;
   event_id: string | null;
+  client_id: string | null;
+  revers_code: string | null;
+  quantity: number;
+  recipient_phone: string | null;
   checked_out_to_name: string | null;
   checked_out_at: string;
   expected_return_at: string | null;
@@ -38,8 +43,19 @@ type CheckoutRow = {
   signature_path: string | null;
   return_signature_path: string | null;
   assets: Asset | null;
+  clients: { name: string } | null;
   events: { name: string; clients?: { name: string } | null } | null;
 };
+
+function getReversDisplayCode(c: CheckoutRow): string {
+  if (c.revers_code) return c.revers_code;
+  const gId = c.signature_path ? c.signature_path.split("-")[1]?.toUpperCase() : c.id.slice(0, 8).toUpperCase();
+  return `REV-${gId}`;
+}
+
+function getReversClientName(c: CheckoutRow): string | null {
+  return c.clients?.name ?? c.events?.clients?.name ?? null;
+}
 
 export default function CheckoutsPage() {
   const [returnFor, setReturnFor] = useState<CheckoutRow | null>(null);
@@ -73,7 +89,7 @@ export default function CheckoutsPage() {
   }, [params, setParams]);
 
   const qc = useQueryClient();
-  const { hasRole } = useAuth();
+  const { hasRole, user, profile } = useAuth();
   const canDelete = hasRole("admin");
 
   const remove = useMutation({
@@ -94,7 +110,7 @@ export default function CheckoutsPage() {
     queryFn: async () => {
       const { data } = await supabase
         .from("checkouts")
-        .select("*, assets:asset_id(id,code,name,serial_number), events:event_id(name, clients:client_id(name))")
+        .select("*, assets:asset_id(id,code,name,serial_number,unit), clients:client_id(name), events:event_id(name, clients:client_id(name))")
         .order("checked_out_at", { ascending: false })
         .limit(300);
       return (data ?? []) as unknown as CheckoutRow[];
@@ -105,7 +121,7 @@ export default function CheckoutsPage() {
     if (!data) return [];
     const groups = new Map<string, CheckoutRow[]>();
     for (const c of data) {
-      const key = c.signature_path || c.id;
+      const key = c.revers_code || c.signature_path || c.id;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(c);
     }
@@ -123,9 +139,9 @@ export default function CheckoutsPage() {
       arr = arr.filter(g => {
         const c = g[0];
         const evtMatch = c.events?.name?.toLowerCase().includes(term);
-        const clMatch = c.events?.clients?.name?.toLowerCase().includes(term);
+        const clMatch = getReversClientName(c)?.toLowerCase().includes(term);
         const nameMatch = c.checked_out_to_name?.toLowerCase().includes(term);
-        const codeMatch = (c.signature_path || c.id).toLowerCase().includes(term);
+        const codeMatch = (c.revers_code || c.signature_path || c.id).toLowerCase().includes(term);
         const assetMatch = g.some(row => row.assets?.name.toLowerCase().includes(term) || row.assets?.code.toLowerCase().includes(term));
         return evtMatch || clMatch || nameMatch || codeMatch || assetMatch;
       });
@@ -152,16 +168,24 @@ export default function CheckoutsPage() {
 
   const downloadPdfGroup = async (group: CheckoutRow[]) => {
     const c = group[0];
-    const assets = group.map(row => row.assets).filter(Boolean) as Asset[];
-    if (!assets.length) return;
+    const items = group
+      .filter((row) => !!row.assets)
+      .map((row) => ({
+        ...row.assets!,
+        quantity: row.quantity ?? 1,
+        unit: row.assets?.unit ?? "kom",
+      }));
+    if (!items.length) return;
     try {
-      const gId = c.signature_path ? c.signature_path.split("-")[1]?.toUpperCase() : c.id.slice(0, 8);
+      const revCode = getReversDisplayCode(c);
+      const clientName = getReversClientName(c);
       const pdf = await generateReversPdf({
-        checkoutId: `REV-${gId}`,
-        assets: assets,
+        checkoutId: revCode,
+        assets: items,
         event: c.events ? { name: c.events.name } : null,
-        client: c.events?.clients ? { name: c.events.clients.name } : null,
+        client: clientName ? { name: clientName } : null,
         checkedOutToName: c.checked_out_to_name,
+        recipientPhone: c.recipient_phone,
         checkedOutAt: c.checked_out_at,
         expectedReturnAt: c.expected_return_at,
         returnedAt: group.every(x => x.returned_at) ? c.returned_at : null,
@@ -170,8 +194,9 @@ export default function CheckoutsPage() {
         notes: c.notes,
         signatureOutPath: c.signature_path,
         signatureInPath: c.return_signature_path,
+        issuedByName: profile?.full_name || user?.email || null,
       });
-      downloadBlob(pdf, `revers-${c.checked_out_to_name?.replace(/\s+/g, '-') || "izvoz"}-${gId}.pdf`);
+      downloadBlob(pdf, `${revCode}-${c.checked_out_to_name?.replace(/\s+/g, "-") || "revers"}.pdf`);
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -179,11 +204,17 @@ export default function CheckoutsPage() {
 
   const openThermalRevers = async (group: CheckoutRow[]) => {
     const c = group[0];
-    const assets = group.map((row) => row.assets).filter(Boolean) as Asset[];
-    if (!assets.length) return;
-    const gId = c.signature_path
-      ? c.signature_path.split("-")[1]?.toUpperCase()
-      : c.id.slice(0, 8);
+    const items = group
+      .filter((row) => !!row.assets)
+      .map((row) => ({
+        code: row.assets!.code,
+        name: row.assets!.name,
+        serialNumber: row.assets!.serial_number,
+        quantity: row.quantity ?? 1,
+        unit: row.assets?.unit ?? "kom",
+      }));
+    if (!items.length) return;
+    const revCode = getReversDisplayCode(c);
 
     let signatureUrl: string | null = null;
     if (c.signature_path) {
@@ -197,27 +228,20 @@ export default function CheckoutsPage() {
       }
     }
 
-    setThermalData({
-      reversCode: `REV-${gId}`,
-      eventName: c.events?.name,
-      clientName: c.events?.clients?.name,
-      checkedOutTo: c.checked_out_to_name || "Preuzimalac",
-      checkedOutAt: formatDateTime(c.checked_out_at),
-      expectedReturnAt: c.expected_return_at
-        ? formatDateTime(c.expected_return_at)
-        : null,
-      conditionOut: c.condition_out,
-      notes: c.notes,
-      signatureDataUrl: signatureUrl,
-      items: assets.map((a) => ({
-        code: a.code,
-        name: a.name,
-        serialNumber: a.serial_number,
-      })),
-      company: {
-        name: "EVENTASSET",
-      },
-    });
+    setThermalData(
+      buildThermalReceiptData({
+        reversCode: revCode,
+        eventName: c.events?.name,
+        clientName: getReversClientName(c),
+        checkedOutTo: c.checked_out_to_name || "Preuzimalac",
+        checkedOutAt: c.checked_out_at,
+        expectedReturnAt: c.expected_return_at,
+        conditionOut: c.condition_out,
+        notes: c.notes,
+        signatureDataUrl: signatureUrl,
+        items,
+      })
+    );
     setThermalOpen(true);
   };
 
@@ -247,8 +271,8 @@ export default function CheckoutsPage() {
   // DETAILS VIEW
   if (selectedGroup) {
     const c = selectedGroup[0];
-    const gId = c.signature_path ? c.signature_path.split("-")[1]?.toUpperCase() : c.id.slice(0, 8);
-    const revCode = `REV-${gId}`;
+    const revCode = getReversDisplayCode(c);
+    const clientName = getReversClientName(c);
     const isOpen = selectedGroup.some(x => !x.returned_at);
     
     return (
@@ -278,7 +302,7 @@ export default function CheckoutsPage() {
           {/* Details Section */}
           <div className="p-6 md:p-8">
             <h1 className="text-2xl md:text-3xl font-bold text-foreground leading-tight mb-2">
-              Revers: {c.events?.name ?? "Bez događaja"}
+              Revers: {clientName || c.events?.name || c.checked_out_to_name || "Zaduženje opreme"}
             </h1>
             <p className="text-muted-foreground text-sm mb-8 leading-relaxed">
               Zaduženje opreme kreirano {formatDate(c.checked_out_at)}.
@@ -287,9 +311,9 @@ export default function CheckoutsPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {/* Klijent / Događaj */}
               <div className="bg-muted/40 dark:bg-[#1A1F2A] border border-border dark:border-slate-800/60 rounded-xl p-4 flex flex-col justify-center">
-                <div className="text-xs text-muted-foreground mb-1">Događaj / Klijent</div>
-                <div className="text-foreground font-medium line-clamp-1">{c.events?.name ?? "N/A"}</div>
-                <div className="text-muted-foreground text-xs line-clamp-1">{c.events?.clients?.name ?? ""}</div>
+                <div className="text-xs text-muted-foreground mb-1">Klijent / Događaj</div>
+                <div className="text-foreground font-medium line-clamp-1">{clientName || "Interno / Bez firme"}</div>
+                <div className="text-muted-foreground text-xs line-clamp-1">{c.events?.name ?? "Bez događaja"}</div>
               </div>
               
               {/* Odgovorno Lice */}
@@ -337,7 +361,14 @@ export default function CheckoutsPage() {
                 {selectedGroup.map(row => (
                   <div key={row.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-muted/50 dark:hover:bg-slate-800/30 transition-colors">
                     <div className="flex-1 min-w-0">
-                      <div className="font-semibold text-foreground text-sm">{row.assets?.name}</div>
+                      <div className="font-semibold text-foreground text-sm flex items-center gap-2">
+                        <span>{row.assets?.name}</span>
+                        {(row.quantity ?? 1) > 1 && (
+                          <span className="text-xs font-mono px-1.5 py-0.5 rounded bg-primary/10 text-primary">
+                            {row.quantity} {row.assets?.unit || "kom"}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs text-muted-foreground font-mono mt-1 flex items-center gap-2">
                         <span>{row.assets?.code}</span>
                         {row.assets?.serial_number && <span>• S/N: {row.assets.serial_number}</span>}
@@ -418,14 +449,14 @@ export default function CheckoutsPage() {
         title="Reversi (zaduženja)"
         description="Aktuelna i istorijska zaduženja opreme sa potpisima"
         actions={
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={() => setWizardOpen(true)}>
+          <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+            <Button onClick={() => setWizardOpen(true)} className="min-h-11 sm:min-h-9 flex-1 sm:flex-initial">
               <Package className="mr-2 h-4 w-4" /> Izdavanje opreme
             </Button>
-            <Button variant="outline" onClick={() => setReturnWizardOpen(true)}>
+            <Button variant="outline" onClick={() => setReturnWizardOpen(true)} className="min-h-11 sm:min-h-9 flex-1 sm:flex-initial">
               <Undo2 className="mr-2 h-4 w-4" /> Povrat opreme
             </Button>
-            <Button variant="outline" onClick={onExportCsv}>
+            <Button variant="outline" onClick={onExportCsv} className="min-h-11 sm:min-h-9">
               <FileSpreadsheet className="mr-2 h-4 w-4" /> Izvoz
             </Button>
           </div>
@@ -437,10 +468,12 @@ export default function CheckoutsPage() {
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
+            type="search"
+            enterKeyHint="search"
             placeholder="Pretraži po događaju, licu, šifri ili skeniraj..."
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            className="pl-10 pr-28 bg-card border-input focus-visible:ring-primary/50 text-sm h-10 rounded-lg shadow-xs"
+            className="pl-10 pr-28 bg-card border-input focus-visible:ring-primary/50 text-base sm:text-sm min-h-11 sm:h-10 rounded-lg shadow-xs"
           />
           <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
             {q && (
@@ -533,12 +566,12 @@ export default function CheckoutsPage() {
             const c = group[0];
             const isOpen = group.some(x => !x.returned_at);
             const totalAssets = group.length;
-            const gId = c.signature_path ? c.signature_path.split("-")[1]?.toUpperCase() : c.id.slice(0, 8);
-            const revCode = `REV-${gId}`;
+            const revCode = getReversDisplayCode(c);
+            const clientName = getReversClientName(c);
 
             return (
               <div 
-                key={c.signature_path || c.id} 
+                key={c.revers_code || c.signature_path || c.id} 
                 className="group relative flex flex-col justify-between rounded-2xl overflow-hidden border bg-card hover:bg-card/90 transition-all duration-300 hover:border-primary/40 hover:shadow-md cursor-pointer border-border"
                 onClick={() => setSelectedGroup(group)}
               >
@@ -556,10 +589,10 @@ export default function CheckoutsPage() {
                   </div>
                   <div>
                     <h3 className="font-bold text-foreground text-lg tracking-tight line-clamp-1 group-hover:text-primary transition-colors">
-                      {c.events?.name ?? "Bez događaja"}
+                      {clientName || c.events?.name || c.checked_out_to_name || "Zaduženje"}
                     </h3>
-                    {c.events?.clients?.name && (
-                      <div className="text-xs text-muted-foreground mt-1 line-clamp-1">{c.events.clients.name}</div>
+                    {(c.events?.name && clientName) && (
+                      <div className="text-xs text-muted-foreground mt-1 line-clamp-1">{c.events.name}</div>
                     )}
                   </div>
                 </div>
@@ -599,19 +632,19 @@ export default function CheckoutsPage() {
             {groupedData.map((group) => {
               const c = group[0];
               const isOpen = group.some(x => !x.returned_at);
-              const gId = c.signature_path ? c.signature_path.split("-")[1]?.toUpperCase() : c.id.slice(0, 8);
-              const revCode = `REV-${gId}`;
+              const revCode = getReversDisplayCode(c);
+              const clientName = getReversClientName(c);
 
               return (
                 <div
-                  key={c.signature_path || c.id}
+                  key={c.revers_code || c.signature_path || c.id}
                   className="grid grid-cols-12 gap-3 md:gap-4 px-5 py-3.5 items-center cursor-pointer hover:bg-muted/40 transition-colors"
                   onClick={() => setSelectedGroup(group)}
                 >
                   <div className="col-span-12 md:col-span-2 font-mono text-sm text-foreground font-medium">{revCode}</div>
                   <div className="col-span-12 md:col-span-3">
-                    <div className="font-medium text-foreground line-clamp-1">{c.events?.name ?? "Bez događaja"}</div>
-                    {c.events?.clients?.name && <div className="text-xs text-muted-foreground line-clamp-1">{c.events.clients.name}</div>}
+                    <div className="font-medium text-foreground line-clamp-1">{clientName || c.events?.name || "Interno zaduženje"}</div>
+                    {clientName && c.events?.name && <div className="text-xs text-muted-foreground line-clamp-1">{c.events.name}</div>}
                   </div>
                   <div className="hidden md:block col-span-2 text-sm text-foreground line-clamp-1">{c.checked_out_to_name || "—"}</div>
                   <div className="hidden md:block col-span-2 text-sm text-muted-foreground">{formatDate(c.checked_out_at)}</div>
@@ -649,9 +682,9 @@ export default function CheckoutsPage() {
             </DialogTitle>
           </DialogHeader>
           <div className="py-2 space-y-3">
-            <CameraScanner onScan={handleQuickScan} />
+            <CameraScanner onScan={handleQuickScan} compact autoStart />
             <p className="text-xs text-muted-foreground text-center">
-              Usmite kameru prema QR kodu na reversu ili barkodu opreme za instant pronalazak.
+              Usmerite kameru prema QR kodu na reversu ili barkodu opreme za instant pronalazak.
             </p>
           </div>
         </DialogContent>

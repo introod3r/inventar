@@ -18,9 +18,9 @@ const VARIANT: Record<AssetStatus, string> = {
   written_off: "bg-slate-100 text-slate-500 border-slate-200 dark:bg-muted dark:text-muted-foreground dark:border-border line-through",
 };
 
-export function AssetStatusBadge({ status }: { status: AssetStatus }) {
+export function AssetStatusBadge({ status, className = "" }: { status: AssetStatus; className?: string }) {
   return (
-    <Badge variant="outline" className={`font-medium ${VARIANT[status]}`}>
+    <Badge variant="outline" className={`font-medium ${VARIANT[status]} ${className}`.trim()}>
       {LABEL[status]}
     </Badge>
   );

@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { PageContainer, PageHeader } from "@/components/layout/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
@@ -8,29 +8,31 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
-import { 
-  ClipboardList, 
-  Plus, 
-  Search, 
-  CheckCircle2, 
-  Clock, 
-  TrendingUp, 
-  MapPin, 
-  Calendar, 
-  ArrowRight, 
+import {
+  ClipboardList,
+  Plus,
+  Search,
+  CheckCircle2,
+  Clock,
+  TrendingUp,
+  Calendar,
+  ArrowRight,
   Sparkles,
   Layers,
-  Boxes
+  Boxes,
+  Building2,
 } from "lucide-react";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatQty } from "@/lib/format";
 import { toast } from "sonner";
 import type { Database } from "@/integrations/supabase/types";
 import { ConfirmDelete } from "@/components/common/ConfirmDelete";
+import { formatWorkUnitLabel } from "@/components/assets/WorkUnitDialog";
 import { useAuth } from "@/features/auth/use-auth";
 
 type InvType = Database["public"]["Enums"]["inventory_type"];
@@ -43,9 +45,9 @@ interface InventoryWithRelations {
   status: InvStatus;
   started_at: string;
   completed_at: string | null;
-  location_id: string | null;
+  work_unit_id: string | null;
   notes: string | null;
-  locations: { name: string } | null;
+  work_units: { id: string; code: string; name: string } | null;
   inventory_lines: Array<{
     id: string;
     expected_qty: number;
@@ -63,20 +65,21 @@ export default function Inventories() {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [locationFilter, setLocationFilter] = useState<string>("all");
+  const [workUnitFilter, setWorkUnitFilter] = useState<string>("all");
 
   // Form State
+  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
   const [form, setForm] = useState<{
     name: string;
     type: InvType;
-    location_id: string;
-    category_id: string;
+    work_unit_id: string;
+    excludeWrittenOff: boolean;
     notes: string;
   }>({
     name: "",
     type: "regular",
-    location_id: "",
-    category_id: "",
+    work_unit_id: "",
+    excludeWrittenOff: true,
     notes: "",
   });
 
@@ -86,54 +89,68 @@ export default function Inventories() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("inventories")
-        .select("*, locations:location_id(name), inventory_lines(id, expected_qty, counted_qty)")
+        .select("*, work_units:work_unit_id(id, code, name), inventory_lines(id, expected_qty, counted_qty)")
         .order("started_at", { ascending: false });
       if (error) throw error;
       return (data as unknown as InventoryWithRelations[]) ?? [];
     },
   });
 
-  // Query: Locations
-  const { data: locations } = useQuery({
-    queryKey: ["locations-flat"],
+  // Query: Work Units (Radne jedinice)
+  const { data: workUnits } = useQuery({
+    queryKey: ["work-units-flat"],
     queryFn: async () => {
-      const { data, error } = await supabase.from("locations").select("id, name").order("name");
+      const { data, error } = await supabase
+        .from("work_units")
+        .select("id, code, name, sort_order")
+        .order("sort_order", { ascending: true })
+        .order("code", { ascending: true });
       if (error) throw error;
       return data ?? [];
     },
   });
 
-  // Query: Categories
-  const { data: categories } = useQuery({
-    queryKey: ["categories-flat"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("categories").select("id, name").order("name");
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
-
-  // Estimate assets for new audit dialog
-  const { data: estimatedAssetsCount } = useQuery({
-    queryKey: ["estimate-audit-assets", form.location_id, form.category_id],
+  // Estimate assets & on-event count for new audit dialog
+  const { data: estimatedScope } = useQuery({
+    queryKey: ["estimate-audit-assets", form.work_unit_id, form.excludeWrittenOff],
     enabled: open,
     queryFn: async () => {
-      let q = supabase.from("assets").select("id", { count: "exact", head: true });
-      if (form.location_id) q = q.eq("current_location_id", form.location_id);
-      if (form.category_id) q = q.eq("category_id", form.category_id);
-      const { count, error } = await q;
+      let qTotal = supabase.from("assets").select("id", { count: "exact", head: true });
+      if (form.work_unit_id) qTotal = qTotal.eq("work_unit_id", form.work_unit_id);
+      if (form.excludeWrittenOff) qTotal = qTotal.neq("status", "written_off");
+      const { count: total, error } = await qTotal;
       if (error) throw error;
-      return count ?? 0;
+
+      let qEvent = supabase.from("assets").select("id", { count: "exact", head: true }).eq("status", "at_event");
+      if (form.work_unit_id) qEvent = qEvent.eq("work_unit_id", form.work_unit_id);
+      const { count: atEvent } = await qEvent;
+
+      return { total: total ?? 0, atEvent: atEvent ?? 0 };
     },
   });
 
-  // Helper to suggest name based on date and location
+  const buildSuggestedName = useCallback(
+    (type: InvType, workUnitId: string) => {
+      const wu = workUnits?.find((w) => w.id === workUnitId);
+      const dateStr = new Date().toLocaleDateString("sr-RS", { month: "long", year: "numeric" });
+      const capitalizedMonth = dateStr.charAt(0).toUpperCase() + dateStr.slice(1);
+      const typeLabel = type === "regular" ? "Redovni popis" : "Vanredni popis";
+      const scopeLabel = wu ? formatWorkUnitLabel(wu) : "Kompletan inventar";
+      return `${typeLabel} — ${scopeLabel} (${capitalizedMonth})`;
+    },
+    [workUnits]
+  );
+
+  // Auto-fill audit name while user hasn't typed a custom name
+  useEffect(() => {
+    if (!open || nameManuallyEdited) return;
+    const suggested = buildSuggestedName(form.type, form.work_unit_id);
+    setForm((f) => (f.name === suggested ? f : { ...f, name: suggested }));
+  }, [open, nameManuallyEdited, form.type, form.work_unit_id, buildSuggestedName]);
+
   const handleGenerateName = () => {
-    const locName = locations?.find((l) => l.id === form.location_id)?.name;
-    const dateStr = new Date().toLocaleDateString("sr-RS", { month: "long", year: "numeric" });
-    const capitalizedMonth = dateStr.charAt(0).toUpperCase() + dateStr.slice(1);
-    const typeLabel = form.type === "regular" ? "Redovni popis" : "Vanredni popis";
-    const generated = `${typeLabel} — ${locName || "Svi magacini"} (${capitalizedMonth})`;
+    setNameManuallyEdited(false);
+    const generated = buildSuggestedName(form.type, form.work_unit_id);
     setForm((f) => ({ ...f, name: generated }));
   };
 
@@ -161,7 +178,7 @@ export default function Inventories() {
         .insert({
           name: form.name.trim(),
           type: form.type,
-          location_id: form.location_id || null,
+          work_unit_id: form.work_unit_id || null,
           started_by: user?.id ?? null,
           notes: form.notes.trim() || null,
         })
@@ -169,10 +186,10 @@ export default function Inventories() {
         .single();
       if (error) throw error;
 
-      // 2) Seed expected lines from assets at location (and category if specified)
+      // 2) Seed expected lines from assets in selected scope
       let q = supabase.from("assets").select("id, quantity");
-      if (form.location_id) q = q.eq("current_location_id", form.location_id);
-      if (form.category_id) q = q.eq("category_id", form.category_id);
+      if (form.work_unit_id) q = q.eq("work_unit_id", form.work_unit_id);
+      if (form.excludeWrittenOff) q = q.neq("status", "written_off");
 
       const { data: assets, error: e2 } = await q;
       if (e2) throw e2;
@@ -181,17 +198,28 @@ export default function Inventories() {
         const lines = assets.map((a) => ({
           inventory_id: inv.id,
           asset_id: a.id,
-          expected_qty: a.quantity ?? 1,
+          expected_qty: Number(a.quantity ?? 1),
         }));
-        const { error: e3 } = await supabase.from("inventory_lines").insert(lines);
-        if (e3) throw e3;
+        const CHUNK_SIZE = 200;
+        for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
+          const chunk = lines.slice(i, i + CHUNK_SIZE);
+          const { error: e3 } = await supabase.from("inventory_lines").insert(chunk);
+          if (e3) throw e3;
+        }
       }
       return inv.id;
     },
     onSuccess: (newId) => {
       toast.success("Popis je uspešno pokrenut!");
       setOpen(false);
-      setForm({ name: "", type: "regular", location_id: "", category_id: "", notes: "" });
+      setNameManuallyEdited(false);
+      setForm({
+        name: "",
+        type: "regular",
+        work_unit_id: "",
+        excludeWrittenOff: true,
+        notes: "",
+      });
       qc.invalidateQueries({ queryKey: ["inventories"] });
       navigate(`/inventories/${newId}`);
     },
@@ -210,8 +238,8 @@ export default function Inventories() {
 
     inventories.forEach((inv) => {
       inv.inventory_lines.forEach((l) => {
-        const exp = l.expected_qty || 0;
-        const cnt = l.counted_qty || 0;
+        const exp = Number(l.expected_qty || 0);
+        const cnt = Number(l.counted_qty || 0);
         totalExp += exp;
         totalCounted += cnt;
         totalFound += Math.min(cnt, exp);
@@ -227,152 +255,171 @@ export default function Inventories() {
     if (!inventories) return [];
     return inventories.filter((i) => {
       if (statusFilter !== "all" && i.status !== statusFilter) return false;
-      if (locationFilter !== "all" && (i.location_id || "") !== locationFilter) return false;
+      if (workUnitFilter !== "all" && (i.work_unit_id || "") !== workUnitFilter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         const matchesName = i.name.toLowerCase().includes(q);
-        const matchesLoc = i.locations?.name?.toLowerCase().includes(q);
-        if (!matchesName && !matchesLoc) return false;
+        const matchesWu =
+          i.work_units?.name?.toLowerCase().includes(q) ||
+          i.work_units?.code?.toLowerCase().includes(q);
+        if (!matchesName && !matchesWu) return false;
       }
       return true;
     });
-  }, [inventories, statusFilter, locationFilter, search]);
+  }, [inventories, statusFilter, workUnitFilter, search]);
 
   return (
     <PageContainer>
       <PageHeader
         title="Popisi Opreme"
-        description="Redovno i vanredno sravnjivanje stanja zaliha, lokacija i opreme"
+        description="Redovno i vanredno sravnjivanje stanja zaliha, radnih jedinica i opreme"
         actions={
-          <Dialog open={open} onOpenChange={setOpen}>
-            <DialogTrigger asChild>
-              <Button className="gap-2 shadow-lg shadow-primary/20">
-                <Plus className="h-4 w-4" />
-                Pokreni novi popis
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="max-w-md md:max-w-lg">
-              <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">
-                  <ClipboardList className="h-5 w-5 text-primary" />
-                  Pokretanje novog popisa
-                </DialogTitle>
-              </DialogHeader>
-
-              <div className="space-y-4 py-2">
-                {/* Name & Quick Auto-Generator */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="audit-name">Naziv popisa</Label>
-                    <button
-                      type="button"
-                      onClick={handleGenerateName}
-                      className="text-xs text-primary hover:underline flex items-center gap-1 font-medium"
-                    >
-                      <Sparkles className="h-3 w-3" /> Predloži naziv
-                    </button>
-                  </div>
-                  <Input
-                    id="audit-name"
-                    placeholder="npr. Redovni popis — Glavni magacin"
-                    value={form.name}
-                    onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  />
-                </div>
-
-                {/* Type Selection */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <Label>Tip popisa</Label>
-                    <Select
-                      value={form.type}
-                      onValueChange={(v) => setForm({ ...form, type: v as InvType })}
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="regular">Redovni (Godišnji/Periodični)</SelectItem>
-                        <SelectItem value="ad_hoc">Vanredni (Kontrolni/Brzi)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {/* Location Selection */}
-                  <div className="space-y-1.5">
-                    <Label>Lokacija / Magacin</Label>
-                    <Select
-                      value={form.location_id || "__all"}
-                      onValueChange={(v) => setForm({ ...form, location_id: v === "__all" ? "" : v })}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Sve lokacije" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__all">— Sve lokacije —</SelectItem>
-                        {locations?.map((l) => (
-                          <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                {/* Category Scope Selection */}
-                <div className="space-y-1.5">
-                  <Label>Kategorija opreme (Opciono)</Label>
-                  <Select
-                    value={form.category_id || "__all"}
-                    onValueChange={(v) => setForm({ ...form, category_id: v === "__all" ? "" : v })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Sve kategorije (kompletan inventar)" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__all">— Sve kategorije —</SelectItem>
-                      {categories?.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Notes / Instructions */}
-                <div className="space-y-1.5">
-                  <Label htmlFor="audit-notes">Zadatak / Napomene za komisiju</Label>
-                  <Textarea
-                    id="audit-notes"
-                    placeholder="npr. Obratiti pažnju na numeraciju mikrofona i oštećene kablove..."
-                    rows={3}
-                    value={form.notes}
-                    onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                  />
-                </div>
-
-                {/* Estimate info banner */}
-                <div className="flex items-center gap-2.5 p-3 rounded-xl bg-primary/10 border border-primary/20 text-xs text-primary">
-                  <Boxes className="h-4 w-4 shrink-0" />
-                  <span>
-                    Ovaj popis će obuhvatiti približno <strong>{estimatedAssetsCount ?? 0} artikala</strong> iz baze.
-                  </span>
-                </div>
-              </div>
-
-              <DialogFooter className="gap-2 sm:gap-0">
-                <Button variant="outline" onClick={() => setOpen(false)}>
-                  Odustani
-                </Button>
-                <Button
-                  onClick={() => create.mutate()}
-                  disabled={!form.name.trim() || create.isPending}
-                  className="gap-2"
-                >
+          canManage ? (
+            <Dialog
+              open={open}
+              onOpenChange={(next) => {
+                setOpen(next);
+                if (!next) setNameManuallyEdited(false);
+              }}
+            >
+              <DialogTrigger asChild>
+                <Button className="gap-2 shadow-lg shadow-primary/20">
                   <Plus className="h-4 w-4" />
-                  {create.isPending ? "Pokretanje..." : "Pokreni popis"}
+                  Pokreni novi popis
                 </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+              </DialogTrigger>
+              <DialogContent className="max-w-md md:max-w-lg max-h-[90vh] overflow-y-auto">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2">
+                    <ClipboardList className="h-5 w-5 text-primary" />
+                    Pokretanje novog popisa
+                  </DialogTitle>
+                </DialogHeader>
+
+                <div className="space-y-4 py-2">
+                  {/* Name & Quick Auto-Generator */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="audit-name">Naziv popisa</Label>
+                      <button
+                        type="button"
+                        onClick={handleGenerateName}
+                        className="text-xs text-primary hover:underline flex items-center gap-1 font-medium cursor-pointer"
+                      >
+                        <Sparkles className="h-3 w-3" /> Automatski naziv
+                      </button>
+                    </div>
+                    <Input
+                      id="audit-name"
+                      placeholder="npr. Redovni popis — RJ: 003 HALA"
+                      value={form.name}
+                      onChange={(e) => {
+                        setNameManuallyEdited(true);
+                        setForm({ ...form, name: e.target.value });
+                      }}
+                    />
+                  </div>
+
+                  {/* Type & Work Unit Selection */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <Label>Tip popisa</Label>
+                      <Select
+                        value={form.type}
+                        onValueChange={(v) => setForm({ ...form, type: v as InvType })}
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="regular">Redovni (Godišnji/Periodični)</SelectItem>
+                          <SelectItem value="ad_hoc">Vanredni (Kontrolni/Brzi)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label>Radna jedinica (RJ)</Label>
+                      <Select
+                        value={form.work_unit_id || "__all"}
+                        onValueChange={(v) => setForm({ ...form, work_unit_id: v === "__all" ? "" : v })}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Sve radne jedinice" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__all">— Sve radne jedinice —</SelectItem>
+                          {workUnits?.map((wu) => (
+                            <SelectItem key={wu.id} value={wu.id}>
+                              {formatWorkUnitLabel(wu)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {/* Exclude written off toggle */}
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-border bg-muted/30 cursor-pointer">
+                    <Checkbox
+                      checked={form.excludeWrittenOff}
+                      onCheckedChange={(c) => setForm({ ...form, excludeWrittenOff: !!c })}
+                      className="mt-0.5"
+                    />
+                    <div className="text-xs leading-snug">
+                      <span className="font-semibold text-foreground block">
+                        Isključi rashodovanu opremu
+                      </span>
+                      <span className="text-muted-foreground">
+                        Artikli sa statusom „Rashodovano” neće ulaziti u očekivano stanje popisa.
+                      </span>
+                    </div>
+                  </label>
+
+                  {/* Notes / Instructions */}
+                  <div className="space-y-1.5">
+                    <Label htmlFor="audit-notes">Zadatak / Napomene za komisiju</Label>
+                    <Textarea
+                      id="audit-notes"
+                      placeholder="npr. Obratiti pažnju na numeraciju mikrofona i oštećene kablove..."
+                      rows={2}
+                      value={form.notes}
+                      onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                    />
+                  </div>
+
+                  {/* Estimate info banner */}
+                  <div className="flex items-start gap-2.5 p-3 rounded-xl bg-primary/10 border border-primary/20 text-xs text-primary">
+                    <Boxes className="h-4 w-4 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div>
+                        Ovaj popis će obuhvatiti <strong>{estimatedScope?.total ?? 0} artikala</strong> iz baze.
+                      </div>
+                      {(estimatedScope?.atEvent ?? 0) > 0 && (
+                        <div className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                          Napomena: {estimatedScope?.atEvent} od tih artikala je trenutno na terenu/reversu (biće označeni u tabeli).
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <DialogFooter className="gap-2 sm:gap-0">
+                  <Button variant="outline" onClick={() => setOpen(false)}>
+                    Odustani
+                  </Button>
+                  <Button
+                    onClick={() => create.mutate()}
+                    disabled={!form.name.trim() || create.isPending}
+                    className="gap-2"
+                  >
+                    <Plus className="h-4 w-4" />
+                    {create.isPending ? "Pokretanje..." : "Pokreni popis"}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          ) : null
         }
       />
 
@@ -417,7 +464,7 @@ export default function Inventories() {
             </div>
             <div>
               <p className="text-xs text-muted-foreground font-medium">Popisano komada</p>
-              <h3 className="text-2xl font-bold text-foreground mt-0.5">{stats.totalCounted}</h3>
+              <h3 className="text-2xl font-bold text-foreground mt-0.5">{formatQty(stats.totalCounted)}</h3>
             </div>
           </CardContent>
         </Card>
@@ -436,9 +483,9 @@ export default function Inventories() {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between mb-6">
-        <Tabs value={statusFilter} onValueChange={setStatusFilter} className="w-full md:w-auto">
-          <TabsList className="grid grid-cols-4 w-full md:w-auto">
+      <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between mb-6">
+        <Tabs value={statusFilter} onValueChange={setStatusFilter} className="w-full lg:w-auto">
+          <TabsList className="grid grid-cols-4 w-full lg:w-auto">
             <TabsTrigger value="all">Svi</TabsTrigger>
             <TabsTrigger value="open" className="gap-1.5">
               U toku
@@ -453,8 +500,8 @@ export default function Inventories() {
           </TabsList>
         </Tabs>
 
-        <div className="flex items-center gap-2.5">
-          <div className="relative flex-1 md:w-64">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[180px] md:w-56">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
               placeholder="Pretraži popise..."
@@ -464,14 +511,16 @@ export default function Inventories() {
             />
           </div>
 
-          <Select value={locationFilter} onValueChange={setLocationFilter}>
-            <SelectTrigger className="w-40 bg-background/50 shrink-0">
-              <SelectValue placeholder="Lokacija" />
+          <Select value={workUnitFilter} onValueChange={setWorkUnitFilter}>
+            <SelectTrigger className="w-full sm:w-44 bg-background/50 shrink-0">
+              <SelectValue placeholder="Sve RJ" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">Sve lokacije</SelectItem>
-              {locations?.map((l) => (
-                <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>
+              <SelectItem value="all">Sve RJ</SelectItem>
+              {workUnits?.map((wu) => (
+                <SelectItem key={wu.id} value={wu.id}>
+                  {formatWorkUnitLabel(wu)}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -495,7 +544,7 @@ export default function Inventories() {
               <div className="space-y-1 max-w-sm mx-auto">
                 <h3 className="font-semibold text-foreground">Nema pronađenih popisa</h3>
                 <p className="text-xs text-muted-foreground">
-                  {search || statusFilter !== "all" || locationFilter !== "all"
+                  {search || statusFilter !== "all" || workUnitFilter !== "all"
                     ? "Pokušaj sa drugačijim kriterijumima pretrage ili filterima."
                     : "Još uvek nije pokrenut nijedan popis opreme. Klikni na dugme iznad za novi popis."}
                 </p>
@@ -505,15 +554,30 @@ export default function Inventories() {
         ) : (
           filteredInventories.map((inv) => {
             const lines = inv.inventory_lines || [];
-            const totalExp = lines.reduce((acc, l) => acc + (l.expected_qty || 0), 0);
-            const totalCounted = lines.reduce((acc, l) => acc + (l.counted_qty || 0), 0);
-            const progress = totalExp > 0 ? Math.min(100, Math.round((totalCounted / totalExp) * 100)) : 0;
+            let totalExp = 0;
+            let totalCounted = 0;
+            let totalMissing = 0;
+            let totalSurplus = 0;
+            lines.forEach((l) => {
+              const e = Number(l.expected_qty || 0);
+              const c = Number(l.counted_qty || 0);
+              totalExp += e;
+              totalCounted += c;
+              if (c < e) totalMissing += e - c;
+              if (c > e) totalSurplus += c - e;
+            });
+            const progress =
+              lines.length === 0
+                ? 0
+                : totalExp > 0
+                ? Math.min(100, Math.round(((totalExp - totalMissing) / totalExp) * 100))
+                : 100;
             const isOpen = inv.status === "open";
             const isCompleted = inv.status === "completed";
 
             return (
-              <Card 
-                key={inv.id} 
+              <Card
+                key={inv.id}
                 className="glass-card hover:border-primary/40 transition-all duration-200 group overflow-hidden"
               >
                 <CardContent className="p-5 md:p-6">
@@ -522,10 +586,10 @@ export default function Inventories() {
                     <div className="space-y-2.5 flex-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         {/* Type Badge */}
-                        <Badge 
-                          variant="outline" 
-                          className={inv.type === "regular" 
-                            ? "bg-blue-500/10 text-blue-500 border-blue-500/20 font-medium" 
+                        <Badge
+                          variant="outline"
+                          className={inv.type === "regular"
+                            ? "bg-blue-500/10 text-blue-500 border-blue-500/20 font-medium"
                             : "bg-purple-500/10 text-purple-500 border-purple-500/20 font-medium"
                           }
                         >
@@ -533,7 +597,7 @@ export default function Inventories() {
                         </Badge>
 
                         {/* Status Badge */}
-                        <Badge 
+                        <Badge
                           variant="outline"
                           className={isOpen
                             ? "bg-amber-500/15 text-amber-500 border-amber-500/30 font-semibold gap-1.5"
@@ -547,15 +611,22 @@ export default function Inventories() {
                           {isOpen ? "U TOKU" : isCompleted ? "ZAVRŠEN" : "OTKAZAN"}
                         </Badge>
 
-                        {/* Location */}
-                        <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                          <MapPin className="h-3.5 w-3.5 text-muted-foreground/70" />
-                          {inv.locations?.name || "Sve lokacije"}
-                        </span>
+                        {/* Work Unit Badge */}
+                        {inv.work_units ? (
+                          <Badge variant="outline" className="bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30 gap-1 font-medium">
+                            <Building2 className="h-3 w-3" />
+                            {formatWorkUnitLabel(inv.work_units)}
+                          </Badge>
+                        ) : (
+                          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                            <Building2 className="h-3.5 w-3.5 text-muted-foreground/70" />
+                            Sve radne jedinice
+                          </span>
+                        )}
                       </div>
 
                       {/* Title */}
-                      <Link 
+                      <Link
                         to={`/inventories/${inv.id}`}
                         className="block font-bold text-base md:text-lg text-foreground hover:text-primary transition-colors truncate"
                       >
@@ -590,17 +661,26 @@ export default function Inventories() {
                           Progres: {progress}%
                         </span>
                         <span className="font-mono text-muted-foreground font-semibold">
-                          {totalCounted} / {totalExp} kom
+                          {formatQty(totalCounted)} / {formatQty(totalExp)}
                         </span>
                       </div>
                       <Progress value={progress} className="h-2" />
                       <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-0.5">
-                        <span>Stavki u popisu: <strong>{lines.length}</strong></span>
-                        {totalCounted < totalExp ? (
-                          <span className="text-amber-500 font-medium">Preostalo: {totalExp - totalCounted}</span>
-                        ) : (
-                          <span className="text-emerald-500 font-medium">Sve popisano</span>
-                        )}
+                        <span>Stavki: <strong>{lines.length}</strong></span>
+                        <div className="flex items-center gap-2">
+                          {totalMissing > 0 ? (
+                            <span className="text-amber-500 font-medium">
+                              Nedostaje: {formatQty(totalMissing)}
+                            </span>
+                          ) : (
+                            <span className="text-emerald-500 font-medium">Sve sravnjeno</span>
+                          )}
+                          {totalSurplus > 0 && (
+                            <span className="text-amber-600 dark:text-amber-400 font-medium">
+                              +{formatQty(totalSurplus)} višak
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
 

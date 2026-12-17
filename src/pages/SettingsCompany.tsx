@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/features/auth/use-auth";
 import {
@@ -40,6 +40,7 @@ import {
 import { toast } from "sonner";
 import {
   type ThermalRollWidth,
+  THERMAL_LABEL_DIMENSIONS,
   buildTestSlipEscPos,
   printThermalReceiptViaBrowser,
   printViaWebSerial,
@@ -675,7 +676,7 @@ export default function SettingsCompany() {
                   <PackageCheck className="h-5 w-5 text-primary" /> Šifriranje i Finansije Inventara
                 </CardTitle>
                 <CardDescription>
-                  Podrazumevane vrednosti za katalog opreme, štampu QR nalepnica i amortizaciju.
+                  Podrazumevane vrednosti za katalog opreme i štampu QR nalepnica.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -713,24 +714,6 @@ export default function SettingsCompany() {
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="depreciationRate">
-                      Podrazumevana godišnja stopa amortizacije (%)
-                    </Label>
-                    <Input
-                      id="depreciationRate"
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      max={100}
-                      value={form.depreciation_rate}
-                      onChange={(e) => handleChange("depreciation_rate", Number(e.target.value))}
-                    />
-                    <p className="text-[11px] text-muted-foreground">
-                      Procenat za linearni proračun godišnjeg otpisa vrednosti opreme.
-                    </p>
-                  </div>
-
-                  <div className="space-y-1.5">
                     <Label htmlFor="qrCompany">Podrazumevani tekst na QR nalepnicama</Label>
                     <Input
                       id="qrCompany"
@@ -761,23 +744,24 @@ export default function SettingsCompany() {
               </CardHeader>
               <CardContent className="space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {/* Širina POS Rolne */}
+                  {/* Širina POS Rolne / A4 Format */}
                   <div className="space-y-1.5">
-                    <Label htmlFor="thermalRollWidth">Podrazumevana širina rolne za POS revers</Label>
+                    <Label htmlFor="thermalRollWidth">Podrazumevana širina rolne / format za POS revers</Label>
                     <Select
                       value={String(form.thermal_roll_width || 80)}
                       onValueChange={(v) => handleChange("thermal_roll_width", Number(v))}
                     >
                       <SelectTrigger id="thermalRollWidth">
-                        <SelectValue placeholder="Izaberite širinu rolne" />
+                        <SelectValue placeholder="Izaberite širinu rolne ili A4" />
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="80">80 mm — Standardni stoni POS štampač (Epson, Star, Bixolon)</SelectItem>
                         <SelectItem value="58">58 mm — Mobilni / kompaktni štampač (Sunmi, Rongta, Bluetooth)</SelectItem>
+                        <SelectItem value="210">A4 (210 × 297 mm) — Standardni laserski / Wi-Fi štampač (HP, Canon...)</SelectItem>
                       </SelectContent>
                     </Select>
                     <p className="text-[11px] text-muted-foreground">
-                      Određuje raspored kolona i format štampe za slip zaduženja opreme.
+                      Određuje format štampe reversa: 58/80 mm za termalne POS rolne ili A4 za laserski/Wi-Fi štampač.
                     </p>
                   </div>
 
@@ -792,11 +776,26 @@ export default function SettingsCompany() {
                         <SelectValue placeholder="Izaberite format nalepnice" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="50x30">50 × 30 mm — Industrijski standard za magacin</SelectItem>
-                        <SelectItem value="58x40">58 × 40 mm — Standardna artikl nalepnica</SelectItem>
-                        <SelectItem value="60x40">60 × 40 mm — Koferi i rek ormani</SelectItem>
-                        <SelectItem value="40x25">40 × 25 mm — Kompaktna etiketa za kablove</SelectItem>
-                        <SelectItem value="80x50">80 × 50 mm — Velika detaljna etiketa</SelectItem>
+                        <SelectGroup>
+                          <SelectLabel>Brother QL serija (DK rolne)</SelectLabel>
+                          {Object.values(THERMAL_LABEL_DIMENSIONS)
+                            .filter((d) => d.brand === "brother_dk")
+                            .map((dim) => (
+                              <SelectItem key={dim.id} value={dim.id}>
+                                {dim.name} — {dim.description}
+                              </SelectItem>
+                            ))}
+                        </SelectGroup>
+                        <SelectGroup>
+                          <SelectLabel>Standardne termalne rolne</SelectLabel>
+                          {Object.values(THERMAL_LABEL_DIMENSIONS)
+                            .filter((d) => d.brand !== "brother_dk")
+                            .map((dim) => (
+                              <SelectItem key={dim.id} value={dim.id}>
+                                {dim.name} — {dim.description}
+                              </SelectItem>
+                            ))}
+                        </SelectGroup>
                       </SelectContent>
                     </Select>
                     <p className="text-[11px] text-muted-foreground">
@@ -821,7 +820,7 @@ export default function SettingsCompany() {
                       </SelectContent>
                     </Select>
                     <p className="text-[11px] text-muted-foreground">
-                      Direktne USB i Bluetooth opcije omogućavaju 1-klik štampu bez sistemskih prozora na Chrome/Edge.
+                      Za Brother QL-1110NWBc i Apple AirPrint koristite Sistemski dijalog pregledača.
                     </p>
                   </div>
 
@@ -866,32 +865,36 @@ export default function SettingsCompany() {
                       className="text-xs border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
                     >
                       {isTestingSlip ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" /> : <Printer className="w-3.5 h-3.5 mr-1.5" />}
-                      Štampaj Test Slip (Sistemski)
+                      {Number(form.thermal_roll_width) === 210 ? "Štampaj Test Revers (A4)" : "Štampaj Test Slip (Sistemski)"}
                     </Button>
 
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => handlePrintTestSlip("serial")}
-                      disabled={isTestingSlip}
-                      className="text-xs border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
-                    >
-                      <Usb className="w-3.5 h-3.5 mr-1.5 text-amber-500" />
-                      Test USB Serial
-                    </Button>
+                    {Number(form.thermal_roll_width) !== 210 && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handlePrintTestSlip("serial")}
+                          disabled={isTestingSlip}
+                          className="text-xs border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
+                        >
+                          <Usb className="w-3.5 h-3.5 mr-1.5 text-amber-500" />
+                          Test USB Serial
+                        </Button>
 
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => handlePrintTestSlip("bluetooth")}
-                      disabled={isTestingSlip}
-                      className="text-xs border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
-                    >
-                      <Bluetooth className="w-3.5 h-3.5 mr-1.5 text-blue-500" />
-                      Test Bluetooth
-                    </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handlePrintTestSlip("bluetooth")}
+                          disabled={isTestingSlip}
+                          className="text-xs border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
+                        >
+                          <Bluetooth className="w-3.5 h-3.5 mr-1.5 text-blue-500" />
+                          Test Bluetooth
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
               </CardContent>

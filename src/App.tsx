@@ -24,7 +24,6 @@ const Events = lazy(() => import('@/pages/Events'));
 const EventDetails = lazy(() => import('@/pages/EventDetails'));
 const EventNew = lazy(() => import('@/pages/EventNew'));
 
-const Locations = lazy(() => import('@/pages/Locations'));
 const Service = lazy(() => import('@/pages/Service'));
 const Checkouts = lazy(() => import('@/pages/Checkouts'));
 const Login = lazy(() => import('@/pages/Login'));
@@ -38,7 +37,7 @@ const InventoryDetails = lazy(() => import('@/pages/InventoryDetails'));
 const SettingsApiKeys = lazy(() => import('@/pages/SettingsApiKeys'));
 const SettingsAuditLog = lazy(() => import('@/pages/SettingsAuditLog'));
 const SettingsBackup = lazy(() => import('@/pages/SettingsBackup'));
-const SettingsCategories = lazy(() => import('@/pages/SettingsCategories'));
+const SettingsWorkUnits = lazy(() => import('@/pages/SettingsWorkUnits'));
 const SettingsUsers = lazy(() => import('@/pages/SettingsUsers'));
 const SettingsRolePermissions = lazy(() => import('@/pages/SettingsRolePermissions'));
 const SettingsCompany = lazy(() => import('@/pages/SettingsCompany'));
@@ -53,7 +52,16 @@ const LayoutWrapper = () => (
   </AppShell>
 );
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 1000 * 30, // 30s keš pri navigaciji između stranica
+      gcTime: 1000 * 60 * 10, // 10 min u memoriji
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
 function App() {
   return (
@@ -89,7 +97,7 @@ function App() {
                     <Route path="events/new" element={<EventNew />} />
                     <Route path="events/:eventId" element={<EventDetails />} />
                     
-                    <Route path="locations" element={<Locations />} />
+                    <Route path="locations" element={<Navigate to="/settings/work-units" replace />} />
                     <Route path="service" element={<Service />} />
                     
                     <Route path="calendar" element={<Calendar />} />
@@ -104,10 +112,11 @@ function App() {
                     <Route path="settings/api-keys" element={<SettingsApiKeys />} />
                     <Route path="settings/audit-log" element={<SettingsAuditLog />} />
                     <Route path="settings/backup" element={<SettingsBackup />} />
-                    <Route path="settings/categories" element={<SettingsCategories />} />
+                    <Route path="settings/categories" element={<Navigate to="/settings/work-units" replace />} />
+                    <Route path="settings/work-units" element={<SettingsWorkUnits />} />
                     <Route path="settings/users" element={<SettingsUsers />} />
                     <Route path="settings/role-permissions" element={<SettingsRolePermissions />} />
-                    <Route path="settings" element={<Navigate to="/settings/categories" replace />} />
+                    <Route path="settings" element={<Navigate to="/settings/work-units" replace />} />
                     
                     <Route path="*" element={<Navigate to="/dashboard" replace />} />
                   </Route>

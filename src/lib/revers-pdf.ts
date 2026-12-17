@@ -2,10 +2,11 @@ import { supabase } from "@/integrations/supabase/client";
 
 export type ReversData = {
   checkoutId: string;
-  assets: { code: string; name: string; serial_number?: string | null }[];
+  assets: { code: string; name: string; serial_number?: string | null; quantity?: number | null; unit?: string | null }[];
   event?: { name: string } | null;
   client?: { name: string } | null;
   checkedOutToName?: string | null;
+  recipientPhone?: string | null;
   checkedOutAt: string;
   expectedReturnAt?: string | null;
   returnedAt?: string | null;
@@ -87,7 +88,12 @@ export async function generateReversPdf(d: ReversData, customCompany?: CompanySe
   const titleText = sanitize(company.revers_title || "REVERS - ZADUZENJE OPREME");
   page.drawText(titleText, { x: 40, y, size: 16, font: bold, color: ink });
   y -= 15;
-  page.drawText(`Broj reversa / ID: ${company.revers_prefix}-${d.checkoutId.slice(0, 8).toUpperCase()}`, {
+  const prefix = (company.revers_prefix || "REV").toUpperCase();
+  const displayReversId =
+    d.checkoutId.toUpperCase().startsWith(`${prefix}-`) || d.checkoutId.toUpperCase().startsWith("REV-")
+      ? d.checkoutId.toUpperCase()
+      : `${prefix}-${d.checkoutId.slice(0, 8).toUpperCase()}`;
+  page.drawText(`Broj reversa / ID: ${displayReversId}`, {
     x: 40,
     y,
     size: 8.5,
@@ -106,16 +112,18 @@ export async function generateReversPdf(d: ReversData, customCompany?: CompanySe
   page.drawText("Zaduzene stavke opreme:", { x: 40, y, size: 8.5, font: bold, color: muted });
   y -= 13;
   for (const a of d.assets) {
+    const qtyStr = a.quantity && a.quantity > 1 ? ` x ${a.quantity} ${a.unit || "kom"}` : "";
     const sn = a.serial_number ? ` (S/N: ${a.serial_number})` : "";
-    page.drawText(sanitize(`• ${a.name} [${a.code}]${sn}`), { x: 45, y, size: 9.5, font: bold, color: ink });
+    page.drawText(sanitize(`• ${a.name} [${a.code}]${qtyStr}${sn}`), { x: 45, y, size: 9.5, font: bold, color: ink });
     y -= 13;
   }
   y -= 8;
 
   // 4. Checkout Details
-  row("Dogadjaj:", d.event?.name ?? "-");
+  if (d.event) row("Dogadjaj:", d.event.name);
   if (d.client) row("Klijent:", d.client.name);
-  row("Zaduzeno na lice:", d.checkedOutToName ?? "-");
+  const recipientStr = d.recipientPhone ? `${d.checkedOutToName ?? "-"} (${d.recipientPhone})` : (d.checkedOutToName ?? "-");
+  row("Zaduzeno na lice:", recipientStr);
   row("Datum izdavanja:", fmt(d.checkedOutAt));
   row("Ocekivani povrat:", fmt(d.expectedReturnAt));
   row("Stanje pri izdavanju:", d.conditionOut ?? "Ispravno");

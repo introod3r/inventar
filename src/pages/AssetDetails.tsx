@@ -6,15 +6,14 @@ import { supabase } from "@/integrations/supabase/client";
 import { PageContainer } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { formatRSD, formatDate, formatDateTime } from "@/lib/format";
-import { calculateBookValue } from "@/lib/calculations";
 import { 
-  Pencil, X, MapPin, User, QrCode, ArrowRightLeft, FileWarning, 
+  Pencil, X, QrCode, ArrowRightLeft, FileWarning, 
   History, Calendar, Wrench, FileText, Clock, ArrowRight, CheckCircle2, 
-  FileDown 
+  FileDown, Building2, Printer, Trash2 
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Database } from "@/integrations/supabase/types";
-import { CheckoutDialog } from "@/components/checkout/CheckoutDialog";
+import { CheckoutWizard } from "@/components/checkout/CheckoutWizard";
 import { DamageReportDialog } from "@/components/assets/DamageReportDialog";
 import { useAuth } from "@/features/auth/use-auth";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -22,6 +21,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { generateReversPdf, downloadBlob } from "@/lib/revers-pdf";
 import { Badge } from "@/components/ui/badge";
 import { PrintQrDialog } from "@/components/assets/PrintQrDialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 type AssetStatus = Database["public"]["Enums"]["asset_status"];
 
@@ -64,16 +73,17 @@ export default function AssetDetails() {
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [damageOpen, setDamageOpen] = useState(false);
-  const [newLocationId, setNewLocationId] = useState<string>("");
+  const [newWorkUnitId, setNewWorkUnitId] = useState<string>("");
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [qrPrintOpen, setQrPrintOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const { data: asset, isLoading } = useQuery({
     queryKey: ["asset", assetId],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("assets")
-        .select("*, locations:current_location_id(name), categories:category_id(name), asset_photos(storage_path, is_primary)")
+        .select("*, work_units:work_unit_id(code,name), asset_photos(storage_path, is_primary)")
         .eq("id", assetId!)
         .maybeSingle();
       if (error) throw error;
@@ -81,12 +91,16 @@ export default function AssetDetails() {
     },
   });
 
-  const { data: locations } = useQuery({
-    queryKey: ["locations-list"],
+  const { data: workUnits } = useQuery({
+    queryKey: ["work-units-flat"],
     queryFn: async () => {
-      const { data } = await supabase.from("locations").select("id, name").order("name");
+      const { data } = await supabase
+        .from("work_units")
+        .select("id, code, name, sort_order")
+        .order("sort_order", { ascending: true })
+        .order("code", { ascending: true });
       return data ?? [];
-    }
+    },
   });
 
   // 1. History of Events for this asset
@@ -134,18 +148,33 @@ export default function AssetDetails() {
   });
 
   const moveAsset = useMutation({
-    mutationFn: async (locId: string) => {
-      if (!locId) throw new Error("Izaberite lokaciju");
-      const { error } = await supabase.from("assets").update({ current_location_id: locId }).eq("id", assetId!);
+    mutationFn: async (wuId: string) => {
+      if (!wuId) throw new Error("Izaberite radnu jedinicu");
+      const { error } = await supabase.from("assets").update({ work_unit_id: wuId }).eq("id", assetId!);
       if (error) throw error;
     },
     onSuccess: () => {
-      toast.success("Oprema premeštena");
-      setNewLocationId("");
+      toast.success("Oprema premeštena u drugu radnu jedinicu");
+      setNewWorkUnitId("");
       qc.invalidateQueries({ queryKey: ["asset", assetId] });
       qc.invalidateQueries({ queryKey: ["asset-status-history", assetId] });
+      qc.invalidateQueries({ queryKey: ["work-units-asset-counts"] });
     },
     onError: (e) => toast.error((e as Error).message),
+  });
+
+  const deleteAsset = useMutation({
+    mutationFn: async () => {
+      const { error } = await supabase.from("assets").delete().eq("id", assetId!);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success(`Oprema „${asset?.name || assetId}” je trajno obrisana.`);
+      qc.invalidateQueries({ queryKey: ["assets"] });
+      qc.invalidateQueries({ queryKey: ["work-units-asset-counts"] });
+      navigate("/assets", { replace: true });
+    },
+    onError: (e) => toast.error(`Greška pri brisanju opreme: ${(e as Error).message}`),
   });
 
   const handleDownloadPdf = async (c: any) => {
@@ -183,8 +212,8 @@ export default function AssetDetails() {
 
   const primaryPhoto = asset.asset_photos?.find((p: any) => p.is_primary)?.storage_path || asset.asset_photos?.[0]?.storage_path;
   const statusCfg = STATUS_CONFIG[asset.status as AssetStatus] ?? STATUS_CONFIG.available;
-  const locName = (asset as any).locations?.name ?? "Nije raspoređeno";
-  const catName = (asset as any).categories?.name ?? "Nema kategorije";
+  const wu = (asset as { work_units?: { code: string; name: string } | null }).work_units;
+  const wuLabel = wu ? `RJ: ${wu.code} ${wu.name}` : "Nije dodeljena";
 
   return (
     <PageContainer>
@@ -203,15 +232,33 @@ export default function AssetDetails() {
                 {statusCfg.label}
               </div>
             </div>
-            <div className="flex items-center gap-4 mt-4 sm:mt-0">
+            <div className="flex flex-wrap items-center gap-2 mt-4 sm:mt-0">
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-cyan-500/40 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/10"
+                onClick={() => setQrPrintOpen(true)}
+              >
+                <Printer className="mr-2 h-4 w-4" /> Štampaj QR
+              </Button>
               {canManage && (
-                <Button variant="ghost" className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white" asChild>
+                <Button variant="ghost" size="sm" className="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white" asChild>
                   <Link to={`/assets/${asset.id}/edit`}>
                     <Pencil className="mr-2 h-4 w-4" /> Izmeni
                   </Link>
                 </Button>
               )}
-              <Button variant="ghost" size="icon" className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-full" onClick={() => navigate("/assets")}>
+              {canManage && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 hover:text-rose-700 dark:hover:text-rose-300"
+                  onClick={() => setDeleteOpen(true)}
+                >
+                  <Trash2 className="mr-2 h-4 w-4" /> Obriši
+                </Button>
+              )}
+              <Button variant="ghost" size="icon" className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-full" onClick={() => navigate("/assets")} aria-label="Zatvori">
                 <X className="h-5 w-5" />
               </Button>
             </div>
@@ -258,55 +305,46 @@ export default function AssetDetails() {
                   <div className="text-xs text-slate-500 mb-1">Serijski Broj</div>
                   <div className="font-mono text-slate-800 dark:text-slate-200 font-medium">{asset.serial_number || "—"}</div>
                 </div>
-                
-                {/* Kategorija */}
-                <div className="bg-white/40 dark:bg-[#1A1F2A]/60 backdrop-blur-sm border border-slate-200 dark:border-slate-800/60 rounded-xl p-4 flex flex-col justify-center">
-                  <div className="text-xs text-slate-500 mb-1">Kategorija</div>
-                  <div className="text-slate-800 dark:text-slate-200 font-medium">{catName}</div>
-                </div>
 
-                {/* Lokacija */}
+                {/* Radna Jedinica */}
                 <div className="bg-white/40 dark:bg-[#1A1F2A]/60 backdrop-blur-sm border border-slate-200 dark:border-slate-800/60 rounded-xl p-4 flex flex-col justify-center">
-                  <div className="text-xs text-slate-500 mb-1">Trenutna Lokacija</div>
-                  <div className="flex items-center gap-1.5 text-cyan-600 dark:text-cyan-400 font-medium">
-                    <MapPin className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{locName}</span>
-                  </div>
-                </div>
-
-                {/* Odgovorno Lice */}
-                <div className="bg-white/40 dark:bg-[#1A1F2A]/60 backdrop-blur-sm border border-slate-200 dark:border-slate-800/60 rounded-xl p-4 flex flex-col justify-center">
-                  <div className="text-xs text-slate-500 mb-1">Odgovorno Lice</div>
+                  <div className="text-xs text-slate-500 mb-1">Radna Jedinica (RJ)</div>
                   <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-200 font-medium">
-                    <User className="h-4 w-4 text-slate-400 shrink-0" />
-                    <span className="truncate">Nije dodeljeno</span>
+                    <Building2 className="h-4 w-4 text-amber-500 shrink-0" />
+                    <span className="truncate">{wuLabel}</span>
                   </div>
                 </div>
               </div>
 
               {/* Finansijski Podaci */}
-              {(asset.purchase_value || asset.purchase_date || asset.depreciation_rate) && hasPermission("view_finance") && (
+              {(asset.purchase_value != null || asset.written_off_value != null || asset.current_value != null || asset.purchase_date || asset.depreciation_rate != null) && hasPermission("view_finance") && (
                 <div className="mt-6">
                   <div className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-3 border-b border-slate-200 dark:border-slate-800/60 pb-2 flex items-center gap-2">
                     Finansijski Podaci
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 bg-white/40 dark:bg-[#1A1F2A]/50 backdrop-blur-sm border border-slate-200 dark:border-slate-800/40 rounded-xl p-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 bg-white/40 dark:bg-[#1A1F2A]/50 backdrop-blur-sm border border-slate-200 dark:border-slate-800/40 rounded-xl p-4">
                     <div className="flex flex-col">
-                      <span className="text-xs text-slate-500 mb-1">Datum nabavke</span>
+                      <span className="text-xs text-slate-500 mb-1">Dat. aktiv.</span>
                       <span className="text-slate-800 dark:text-slate-200 text-sm font-medium">{formatDate(asset.purchase_date) || "—"}</span>
                     </div>
                     <div className="flex flex-col">
-                      <span className="text-xs text-slate-500 mb-1">Nabavna vrednost</span>
+                      <span className="text-xs text-slate-500 mb-1">Nabavna vredn.</span>
                       <span className="text-slate-800 dark:text-slate-200 text-sm font-medium">{formatRSD(asset.purchase_value)}</span>
                     </div>
                     <div className="flex flex-col">
-                      <span className="text-xs text-slate-500 mb-1">Amortizacija</span>
-                      <span className="text-slate-800 dark:text-slate-200 text-sm font-medium">{asset.depreciation_rate ? `${asset.depreciation_rate}% god.` : "—"}</span>
+                      <span className="text-xs text-slate-500 mb-1">Otpisna vredn.</span>
+                      <span className="text-slate-800 dark:text-slate-200 text-sm font-medium">{formatRSD(asset.written_off_value)}</span>
                     </div>
                     <div className="flex flex-col">
-                      <span className="text-xs text-slate-500 mb-1">Knjigovodstvena vr.</span>
+                      <span className="text-xs text-slate-500 mb-1">Sadašnja vredn.</span>
                       <span className="text-emerald-600 dark:text-emerald-400 text-sm font-bold">
-                        {formatRSD(calculateBookValue(asset.purchase_value, asset.purchase_date, asset.depreciation_rate))}
+                        {formatRSD(asset.current_value)}
+                      </span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="text-xs text-slate-500 mb-1">Amort. (%)</span>
+                      <span className="text-slate-800 dark:text-slate-200 text-sm font-mono font-medium">
+                        {asset.depreciation_rate != null ? `${asset.depreciation_rate}%` : "—"}
                       </span>
                     </div>
                   </div>
@@ -315,28 +353,28 @@ export default function AssetDetails() {
             </div>
           </div>
 
-          {/* Move Location Action */}
+          {/* Move Work Unit Action */}
           <div className="px-6 md:px-8 pb-8">
             <div className="bg-white/40 dark:bg-[#1A1F2A]/60 backdrop-blur-sm border border-slate-200 dark:border-slate-800/60 rounded-xl p-5 flex flex-col gap-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-300">
-                <MapPin className="h-4 w-4 text-cyan-600 dark:text-cyan-500" />
-                Premesti Opremu na Novu Lokaciju
+                <Building2 className="h-4 w-4 text-amber-500" />
+                Premesti Opremu u Drugu Radnu Jedinicu (RJ)
               </div>
               <div className="flex flex-col sm:flex-row gap-3">
-                <Select value={newLocationId} onValueChange={setNewLocationId}>
+                <Select value={newWorkUnitId} onValueChange={setNewWorkUnitId}>
                   <SelectTrigger className="flex-1 bg-background border-input text-foreground text-sm shadow-xs">
-                    <SelectValue placeholder="-- Izaberi novu lokaciju ili magacin --" />
+                    <SelectValue placeholder="-- Izaberi novu radnu jedinicu --" />
                   </SelectTrigger>
                   <SelectContent>
-                    {locations?.map(l => (
-                      <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>
+                    {workUnits?.map((w) => (
+                      <SelectItem key={w.id} value={w.id}>{`RJ: ${w.code} ${w.name}`}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
                 <Button 
                   className="bg-cyan-600 hover:bg-cyan-700 text-white dark:bg-cyan-900/40 dark:text-cyan-300 dark:hover:bg-cyan-800/50 dark:border-cyan-800 shrink-0 shadow-xs"
-                  onClick={() => moveAsset.mutate(newLocationId)}
-                  disabled={!newLocationId || moveAsset.isPending}
+                  onClick={() => moveAsset.mutate(newWorkUnitId)}
+                  disabled={!newWorkUnitId || moveAsset.isPending}
                 >
                   Potvrdi Premeštaj
                 </Button>
@@ -592,10 +630,11 @@ export default function AssetDetails() {
         </div>
       </div>
 
-      <CheckoutDialog
+      <CheckoutWizard
         open={checkoutOpen}
         onOpenChange={setCheckoutOpen}
-        asset={{ id: asset.id, code: asset.code, name: asset.name, serial_number: asset.serial_number }}
+        prefillAssets={[{ id: asset.id, code: asset.code, name: asset.name, serial_number: asset.serial_number, status: asset.status, quantity: asset.quantity, unit: asset.unit }]}
+        initialStep={1}
         onDone={() => {
           qc.invalidateQueries({ queryKey: ["asset", assetId] });
           qc.invalidateQueries({ queryKey: ["asset-checkouts-history", assetId] });
@@ -613,6 +652,42 @@ export default function AssetDetails() {
         items={[{ code: asset.code, name: asset.name, serial: asset.serial_number }]}
         title={`Štampa QR Nalepnice za ${asset.code}`}
       />
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-destructive flex items-center gap-2">
+              <Trash2 className="h-5 w-5" /> Trajno brisanje opreme?
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <p>
+                  Da li ste sigurni da želite trajno da obrišete osnovno sredstvo:
+                </p>
+                <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-foreground">
+                  <div className="font-mono font-bold text-xs">{asset.code}</div>
+                  <div className="font-semibold">{asset.name}</div>
+                </div>
+                <p className="text-xs font-medium text-destructive">
+                  Pažnja: Ova radnja je nepovratna i obrisaće sve fotografije, istoriju statusa, servise i evidencije reversa vezane za ovaj komad opreme.
+                </p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteAsset.isPending}>Otkaži</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                deleteAsset.mutate();
+              }}
+              disabled={deleteAsset.isPending}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleteAsset.isPending ? "Brisanje..." : "Potvrdi trajno brisanje"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </PageContainer>
   );
 }

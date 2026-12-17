@@ -11,6 +11,9 @@ export default defineConfig({
     host: true, // Slusa na 0.0.0.0
     // mkcert plugin automatski postavlja https
   },
+  optimizeDeps: {
+    entries: ['index.html', 'src/pages/**/*.tsx'],
+  },
   plugins: [
     tailwindcss(),
     react(),
@@ -49,14 +52,22 @@ export default defineConfig({
     },
   },
   build: {
+    target: 'es2022',
     chunkSizeWarningLimit: 800,
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/recharts')) return 'vendor-charts';
-          if (id.includes('node_modules/leaflet') || id.includes('node_modules/react-leaflet')) return 'vendor-maps';
-          if (id.includes('node_modules/@zxing')) return 'vendor-scanner';
-          if (id.includes('node_modules/@supabase')) return 'vendor-supabase';
+          const norm = id.replace(/\\/g, '/');
+          if (!norm.includes('node_modules')) return;
+          if (norm.includes('/react/') || norm.includes('/react-dom/') || norm.includes('/react-router')) return 'vendor-react';
+          if (norm.includes('/@tanstack/react-query')) return 'vendor-query';
+          if (norm.includes('/@radix-ui/')) return 'vendor-radix';
+          if (norm.includes('/pdf-lib/')) return 'vendor-pdf';
+          if (norm.includes('/qrcode/')) return 'vendor-qrcode';
+          if (norm.includes('/recharts/')) return 'vendor-charts';
+          if (norm.includes('/leaflet/') || norm.includes('/react-leaflet/')) return 'vendor-maps';
+          if (norm.includes('/@zxing/')) return 'vendor-scanner';
+          if (norm.includes('/@supabase/')) return 'vendor-supabase';
         },
       },
     },

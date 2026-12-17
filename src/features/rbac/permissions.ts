@@ -12,7 +12,7 @@ export const ROLE_LABELS: Record<AppRole, string> = {
 
 export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
   admin: "Pun pristup sistemu",
-  warehouse: "Upravljanje opremom, lokacijama i popisima",
+  warehouse: "Upravljanje opremom, radnim jedinicama i popisima",
   event_manager: "Planiranje događaja i izdavanje opreme",
   technician: "Servis i prijem oštećene opreme",
   accounting: "Pregled finansija i izveštaja",

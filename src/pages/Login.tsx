@@ -88,7 +88,7 @@ export default function Login() {
           <p className="text-muted-foreground">Brzo skeniranje QR/barcode oznaka, evidencija osnovnih sredstava, rezervacije za događaje, popisi i servis — sve na jednom mestu.</p>
           <ul className="text-sm text-muted-foreground space-y-2">
             <li>• Mobile-first interfejs za magacionere</li>
-            <li>• Real-time stanje opreme po lokacijama</li>
+            <li>• Real-time stanje opreme po radnim jedinicama (RJ)</li>
             <li>• Offline skeniranje uz kasniju sinhronizaciju</li>
           </ul>
         </div>

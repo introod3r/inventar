@@ -33,6 +33,7 @@ import {
   FileText,
 } from "lucide-react";
 import { generateReversPdf, downloadBlob } from "@/lib/revers-pdf";
+import { syncAssetStatusAfterReturn } from "@/lib/checkout-helpers";
 import { formatDateTime } from "@/lib/format";
 
 type Props = {
@@ -50,7 +51,9 @@ type OpenCheckout = {
   notes: string | null;
   signature_path: string | null;
   event_id: string | null;
-  assets: { id: string; code: string; name: string; serial_number: string | null } | null;
+  revers_code: string | null;
+  quantity: number;
+  assets: { id: string; code: string; name: string; serial_number: string | null; unit?: string | null } | null;
   events: { name: string } | null;
 };
 
@@ -94,7 +97,7 @@ export function ReturnWizard({ open, onOpenChange }: Props) {
       const { data } = await supabase
         .from("checkouts")
         .select(
-          "id,asset_id,checked_out_to_name,checked_out_at,expected_return_at,condition_out,notes,signature_path,event_id,assets:asset_id(id,code,name,serial_number),events:event_id(name)",
+          "id,asset_id,checked_out_to_name,checked_out_at,expected_return_at,condition_out,notes,signature_path,event_id,revers_code,quantity,assets:asset_id(id,code,name,serial_number,unit),events:event_id(name)",
         )
         .is("returned_at", null)
         .order("checked_out_at", { ascending: false })
@@ -178,14 +181,11 @@ export function ReturnWizard({ open, onOpenChange }: Props) {
           .eq("id", c.id);
         if (error) throw error;
 
-        const newStatus =
-          st.condition === "damaged"
-            ? "damaged"
-            : st.condition === "missing"
-              ? "written_off"
-              : "available";
         if (c.asset_id) {
-          await supabase.from("assets").update({ status: newStatus }).eq("id", c.asset_id);
+          await syncAssetStatusAfterReturn(c.asset_id, {
+            damaged: st.condition === "damaged",
+            missing: st.condition === "missing",
+          });
           if (c.event_id) {
             const eaStatus = st.condition === "missing" ? "missing" : "returned";
             await supabase.from("event_assets").update({ status: eaStatus }).eq("event_id", c.event_id).eq("asset_id", c.asset_id);
@@ -214,8 +214,8 @@ export function ReturnWizard({ open, onOpenChange }: Props) {
         if (c.assets) {
           try {
             const pdf = await generateReversPdf({
-              checkoutId: c.id,
-              assets: [c.assets],
+              checkoutId: c.revers_code || c.id,
+              assets: [{ ...c.assets, quantity: c.quantity }],
               event: c.events,
               checkedOutToName: c.checked_out_to_name,
               checkedOutAt: c.checked_out_at,
@@ -312,6 +312,7 @@ export function ReturnWizard({ open, onOpenChange }: Props) {
                       <div className="min-w-0 flex-1">
                         <div className="text-sm font-medium truncate">
                           {c.assets?.name ?? "—"}
+                          {(c.quantity ?? 1) > 1 && ` (${c.quantity} ${c.assets?.unit || "kom"})`}
                         </div>
                         <div className="text-xs text-muted-foreground truncate">
                           {c.assets?.code} · {c.checked_out_to_name ?? "—"}

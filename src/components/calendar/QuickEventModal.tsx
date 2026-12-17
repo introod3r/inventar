@@ -25,7 +25,6 @@ export function QuickEventModal({ open, onOpenChange, initialDate, onEventCreate
 
   const [name, setName] = useState("");
   const [clientId, setClientId] = useState<string>("");
-  const [locationId, setLocationId] = useState<string>("");
   const [locationText, setLocationText] = useState("");
   const [status, setStatus] = useState<EventStatus>("confirmed");
   const [notes, setNotes] = useState("");
@@ -55,7 +54,6 @@ export function QuickEventModal({ open, onOpenChange, initialDate, onEventCreate
       setEndAt(formatDateTimeLocal(end));
       setName("");
       setClientId("");
-      setLocationId("");
       setLocationText("");
       setStatus("confirmed");
       setNotes("");
@@ -67,16 +65,6 @@ export function QuickEventModal({ open, onOpenChange, initialDate, onEventCreate
     queryKey: ["clients-flat"],
     queryFn: async () => {
       const { data, error } = await supabase.from("clients").select("id, name").order("name");
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
-
-  // Locations
-  const { data: locations } = useQuery({
-    queryKey: ["locations-flat"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("locations").select("id, name").order("name");
       if (error) throw error;
       return data ?? [];
     },
@@ -97,7 +85,6 @@ export function QuickEventModal({ open, onOpenChange, initialDate, onEventCreate
         .insert({
           name: name.trim(),
           client_id: clientId || null,
-          location_id: locationId || null,
           location_text: locationText.trim() || null,
           start_at: new Date(startAt).toISOString(),
           end_at: new Date(endAt).toISOString(),
@@ -192,33 +179,16 @@ export function QuickEventModal({ open, onOpenChange, initialDate, onEventCreate
             </Select>
           </div>
 
-          {/* Lokacija */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-xs">Lokacija iz baze</Label>
-              <Select value={locationId || "__none"} onValueChange={(v) => setLocationId(v === "__none" ? "" : v)}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Izaberi" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__none">— Bez lokacije —</SelectItem>
-                  {locations?.map((l) => (
-                    <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="event-loc-text" className="text-xs">Ili tekstualna adresa</Label>
-              <Input
-                id="event-loc-text"
-                placeholder="npr. Hala 1, Sajam..."
-                value={locationText}
-                onChange={(e) => setLocationText(e.target.value)}
-                className="text-xs"
-              />
-            </div>
+          {/* Mesto održavanja */}
+          <div className="space-y-1.5">
+            <Label htmlFor="event-loc-text" className="text-xs">Mesto / Adresa događaja</Label>
+            <Input
+              id="event-loc-text"
+              placeholder="npr. Hala 1, Sajam..."
+              value={locationText}
+              onChange={(e) => setLocationText(e.target.value)}
+              className="text-xs"
+            />
           </div>
 
           {/* Status */}

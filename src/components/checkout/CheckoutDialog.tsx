@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2, FileText } from "lucide-react";
 import { generateReversPdf, downloadBlob } from "@/lib/revers-pdf";
+import { syncAssetStatusAfterReturn } from "@/lib/checkout-helpers";
 
 type Props = {
   open: boolean;
@@ -188,7 +189,7 @@ export function ReturnDialog({ open, onOpenChange, checkout, asset }: ReturnProp
         condition_in: conditionIn,
       }).eq("id", checkout.id);
       if (error) throw error;
-      await supabase.from("assets").update({ status: damaged ? "damaged" : "available" }).eq("id", asset.id);
+      await syncAssetStatusAfterReturn(asset.id, { damaged });
       if (checkout.event_id) {
         await supabase.from("event_assets").update({ status: damaged ? "missing" : "returned" }).eq("event_id", checkout.event_id).eq("asset_id", asset.id);
       }

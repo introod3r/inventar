@@ -20,7 +20,9 @@ function escapeHtml(s: string | null | undefined): string {
 }
 
 /**
- * Prints a POS Revers Slip using universal browser printing
+ * Prints a Revers document using universal browser printing:
+ * - 58mm / 80mm: POS thermal receipt slip
+ * - 210mm: Full A4 portrait document for laser / Wi-Fi / inkjet printers
  */
 export async function printThermalReceiptViaBrowser(
   data: ThermalReceiptData,
@@ -28,8 +30,15 @@ export async function printThermalReceiptViaBrowser(
 ): Promise<void> {
   const qrDataUrl = await QRCode.toDataURL(data.reversCode, {
     margin: 1,
-    width: rollWidth === 58 ? 160 : 200,
+    width: rollWidth === 210 ? 360 : rollWidth === 58 ? 160 : 220,
+    errorCorrectionLevel: "M",
   });
+
+  if (rollWidth === 210) {
+    const html = buildA4ReversHtml(data, qrDataUrl);
+    openPrintWindow(html, `Revers-${data.reversCode}`);
+    return;
+  }
 
   const widthMm = rollWidth;
   const paddingMm = rollWidth === 58 ? 2 : 3;
@@ -224,7 +233,7 @@ export async function printThermalReceiptViaBrowser(
         <tr>
           <td class="font-mono font-bold">${escapeHtml(it.code)}</td>
           <td>
-            <div>${idx + 1}. ${escapeHtml(it.name)}</div>
+            <div>${idx + 1}. ${escapeHtml(it.name)}${it.quantity && it.quantity > 1 ? ` <strong>(${it.quantity} ${escapeHtml(it.unit || "kom")})</strong>` : ""}</div>
             ${it.serialNumber ? `<div class="font-small font-mono">S/N: ${escapeHtml(it.serialNumber)}</div>` : ""}
           </td>
         </tr>
@@ -266,15 +275,345 @@ export async function printThermalReceiptViaBrowser(
   </div>
 
   <script>
+    window.addEventListener("afterprint", function() {
+      if (window.opener) {
+        setTimeout(function() { window.close(); }, 300);
+      }
+    });
     window.onload = function() {
+      window.focus();
       window.print();
-      setTimeout(function() { window.close(); }, 500);
     };
   </script>
 </body>
 </html>`;
 
   openPrintWindow(html, `Revers-${data.reversCode}`);
+}
+
+function buildA4ReversHtml(data: ThermalReceiptData, qrDataUrl: string): string {
+  const totalQty = data.items.reduce((sum, it) => sum + (it.quantity ?? 1), 0);
+  const rowsHtml = data.items
+    .map(
+      (it, idx) => `
+      <tr>
+        <td class="col-num">${idx + 1}.</td>
+        <td class="col-code">${escapeHtml(it.code)}</td>
+        <td class="col-name">
+          <div class="item-title">${escapeHtml(it.name)}</div>
+          ${it.serialNumber ? `<div class="item-sn">S/N: ${escapeHtml(it.serialNumber)}</div>` : ""}
+        </td>
+        <td class="col-qty">${it.quantity ?? 1} ${escapeHtml(it.unit || "kom")}</td>
+      </tr>`
+    )
+    .join("");
+
+  return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>Revers_${escapeHtml(data.reversCode)}</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 14mm;
+    }
+    *, *:before, *:after {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #0f172a;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 10pt;
+      line-height: 1.4;
+    }
+    .doc-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      padding-bottom: 12px;
+      border-bottom: 2px solid #0f172a;
+    }
+    .company-name {
+      font-size: 15pt;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      color: #0f172a;
+    }
+    .company-meta {
+      font-size: 8.5pt;
+      color: #475569;
+      margin-top: 2px;
+    }
+    .qr-block {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #f8fafc;
+      flex-shrink: 0;
+    }
+    .qr-block img {
+      width: 24mm;
+      height: 24mm;
+      display: block;
+      image-rendering: pixelated;
+    }
+    .revers-badge {
+      font-size: 8pt;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+      font-weight: 700;
+    }
+    .revers-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12pt;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .revers-hint {
+      font-size: 7.5pt;
+      color: #64748b;
+      margin-top: 2px;
+    }
+    .doc-title {
+      margin: 14px 0 10px;
+      font-size: 13pt;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px 18px;
+      padding: 10px 12px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      margin-bottom: 14px;
+      font-size: 9.5pt;
+    }
+    .meta-item {
+      display: flex;
+      gap: 6px;
+    }
+    .meta-label {
+      color: #64748b;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .meta-val {
+      color: #0f172a;
+      font-weight: 600;
+      word-break: break-word;
+    }
+    .meta-notes {
+      grid-column: 1 / -1;
+      border-top: 1px dashed #cbd5e1;
+      padding-top: 6px;
+      margin-top: 2px;
+    }
+    table.items {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 12px;
+      font-size: 9.5pt;
+    }
+    table.items th {
+      text-align: left;
+      background: #f1f5f9;
+      border-top: 1px solid #94a3b8;
+      border-bottom: 1.5px solid #0f172a;
+      padding: 6px 8px;
+      font-size: 8.5pt;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    table.items td {
+      padding: 6px 8px;
+      border-bottom: 1px solid #e2e8f0;
+      vertical-align: top;
+    }
+    table.items tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .col-num { width: 32px; color: #64748b; }
+    .col-code {
+      width: 120px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 700;
+    }
+    .col-qty {
+      width: 85px;
+      text-align: right;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    th.col-qty { text-align: right; }
+    .item-title { font-weight: 600; color: #0f172a; }
+    .item-sn {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 8pt;
+      color: #475569;
+    }
+    .totals-bar {
+      display: flex;
+      justify-content: flex-end;
+      gap: 20px;
+      padding: 8px 10px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 9.5pt;
+      margin-bottom: 14px;
+    }
+    .disclaimer {
+      font-size: 8.5pt;
+      color: #334155;
+      line-height: 1.45;
+      text-align: justify;
+      padding: 10px 12px;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      margin-bottom: 18px;
+      break-inside: avoid;
+    }
+    .signatures {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 32px;
+      margin-top: 16px;
+      break-inside: avoid;
+    }
+    .sig-box {
+      text-align: center;
+    }
+    .sig-space {
+      height: 56px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      border-bottom: 1px solid #475569;
+      margin-bottom: 6px;
+      padding-bottom: 4px;
+    }
+    .sig-space img {
+      max-height: 50px;
+      max-width: 100%;
+      object-fit: contain;
+    }
+    .sig-caption {
+      font-size: 8.5pt;
+      color: #475569;
+    }
+    .doc-footer {
+      margin-top: 20px;
+      padding-top: 8px;
+      border-top: 1px dashed #cbd5e1;
+      display: flex;
+      justify-content: space-between;
+      font-size: 8pt;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <div class="doc-header">
+    <div>
+      <div class="company-name">${escapeHtml(data.company.name.toUpperCase())}</div>
+      ${data.company.address || data.company.city ? `<div class="company-meta">${escapeHtml([data.company.address, data.company.city].filter(Boolean).join(", "))}</div>` : ""}
+      ${data.company.pib || data.company.mb ? `<div class="company-meta">${escapeHtml([data.company.pib ? `PIB: ${data.company.pib}` : "", data.company.mb ? `MB: ${data.company.mb}` : ""].filter(Boolean).join(" | "))}</div>` : ""}
+      ${data.company.phone ? `<div class="company-meta">Tel: ${escapeHtml(data.company.phone)}</div>` : ""}
+    </div>
+    <div class="qr-block">
+      <img src="${qrDataUrl}" alt="QR Revers" />
+      <div>
+        <div class="revers-badge">Revers Dokument</div>
+        <div class="revers-code">${escapeHtml(data.reversCode)}</div>
+        <div class="revers-hint">Skeniraj za brzi povrat</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="doc-title">REVERS — ZADUŽENJE OPREME</div>
+
+  <div class="meta-grid">
+    ${data.eventName ? `<div class="meta-item"><span class="meta-label">Događaj:</span><span class="meta-val">${escapeHtml(data.eventName)}</span></div>` : ""}
+    ${data.clientName ? `<div class="meta-item"><span class="meta-label">Klijent / Firma:</span><span class="meta-val">${escapeHtml(data.clientName)}</span></div>` : ""}
+    <div class="meta-item"><span class="meta-label">Preuzimalac:</span><span class="meta-val">${escapeHtml(data.checkedOutTo)}</span></div>
+    <div class="meta-item"><span class="meta-label">Datum izdavanja:</span><span class="meta-val">${escapeHtml(data.checkedOutAt)}</span></div>
+    ${data.expectedReturnAt ? `<div class="meta-item"><span class="meta-label">Rok povrata:</span><span class="meta-val">${escapeHtml(data.expectedReturnAt)}</span></div>` : ""}
+    ${data.conditionOut ? `<div class="meta-item"><span class="meta-label">Stanje pri izdavanju:</span><span class="meta-val">${escapeHtml(data.conditionOut)}</span></div>` : ""}
+    ${data.notes ? `<div class="meta-item meta-notes"><span class="meta-label">Napomena:</span><span class="meta-val">${escapeHtml(data.notes)}</span></div>` : ""}
+  </div>
+
+  <table class="items">
+    <thead>
+      <tr>
+        <th class="col-num">#</th>
+        <th>Šifra</th>
+        <th>Naziv opreme / Serijski broj</th>
+        <th class="col-qty">Količina</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+
+  <div class="totals-bar">
+    <span>Ukupno stavki: ${data.items.length}</span>
+    <span>Ukupno komada: ${totalQty}</span>
+  </div>
+
+  <div class="disclaimer">
+    ${escapeHtml(
+      data.company.disclaimer ||
+        "Preuzimalac svojim potpisom garantuje da je navedenu opremu primio u ispravnom stanju i preuzima materijalnu odgovornost do zvaničnog razduživanja."
+    )}
+  </div>
+
+  <div class="signatures">
+    <div class="sig-box">
+      <div class="sig-space"></div>
+      <div class="sig-caption">Opremu izdao (Magacioner / Odgovorno lice)</div>
+    </div>
+    <div class="sig-box">
+      <div class="sig-space">
+        ${data.signatureDataUrl ? `<img src="${data.signatureDataUrl}" alt="Digitalni potpis" />` : ""}
+      </div>
+      <div class="sig-caption">Potpis preuzimaoca: <strong>${escapeHtml(data.checkedOutTo)}</strong></div>
+    </div>
+  </div>
+
+  <div class="doc-footer">
+    <span>Štampano: ${new Date().toLocaleString("sr-RS")}</span>
+    <span>INVENTAR SISTEM · ${escapeHtml(data.reversCode)}</span>
+  </div>
+
+  <script>
+    window.addEventListener("afterprint", function() {
+      if (window.opener) {
+        setTimeout(function() { window.close(); }, 300);
+      }
+    });
+    window.onload = function() {
+      window.focus();
+      window.print();
+    };
+  </script>
+</body>
+</html>`;
 }
 
 /**
@@ -287,7 +626,7 @@ export async function printThermalLabelsViaBrowser(
 ): Promise<void> {
   const dim = THERMAL_LABEL_DIMENSIONS[size] || THERMAL_LABEL_DIMENSIONS["50x30"];
   const qrDataUrls = await Promise.all(
-    items.map((it) => QRCode.toDataURL(it.code, { margin: 1, width: 220 }))
+    items.map((it) => QRCode.toDataURL(it.code, { margin: 1, width: 480, errorCorrectionLevel: "M" }))
   );
 
   const labelsHtml = items
@@ -337,13 +676,18 @@ export async function printThermalLabelsViaBrowser(
     .label {
       width: ${dim.widthMm}mm;
       height: ${dim.heightMm}mm;
-      padding: 2mm;
+      padding: ${dim.safeMarginMm ?? 2}mm;
       box-sizing: border-box;
-      page-break-after: always;
+      break-inside: avoid;
+      page-break-inside: avoid;
       overflow: hidden;
       display: flex;
       align-items: center;
       justify-content: center;
+    }
+    .label:not(:last-child) {
+      break-after: page;
+      page-break-after: always;
     }
     .label-inner {
       width: 100%;
@@ -402,9 +746,14 @@ export async function printThermalLabelsViaBrowser(
 <body>
   ${labelsHtml}
   <script>
+    window.addEventListener("afterprint", function() {
+      if (window.opener) {
+        setTimeout(function() { window.close(); }, 300);
+      }
+    });
     window.onload = function() {
+      window.focus();
       window.print();
-      setTimeout(function() { window.close(); }, 500);
     };
   </script>
 </body>

@@ -35,18 +35,20 @@ import {
   RefreshCw,
   FileText,
   Package,
-  MapPin,
-  Tag,
+  Building2,
   ArrowRight,
   Sparkles,
   Undo2,
   AlertTriangle,
   Receipt,
+  Minus,
 } from "lucide-react";
+import { formatWorkUnitLabel } from "@/components/assets/WorkUnitDialog";
 import { AssetStatusBadge } from "@/components/common/StatusBadge";
 import { toast } from "sonner";
 import { useScanCart } from "@/features/cart/use-scan-cart";
-import { BulkCheckoutDialog } from "@/components/checkout/BulkCheckoutDialog";
+import { CheckoutWizard } from "@/components/checkout/CheckoutWizard";
+import { getOpenCheckoutQtyMap, syncAssetStatusAfterReturn } from "@/lib/checkout-helpers";
 import { playScanSuccess, playScanError } from "@/lib/sound";
 import { exportCsv } from "@/lib/csv";
 import { formatDateTime } from "@/lib/format";
@@ -54,8 +56,7 @@ import { formatDateTime } from "@/lib/format";
 type AssetRow = Database["public"]["Tables"]["assets"]["Row"];
 
 type ScannedAsset = AssetRow & {
-  categories?: { id: string; name: string } | null;
-  locations?: { id: string; name: string } | null;
+  work_units?: { id: string; code: string; name: string } | null;
   asset_photos?: { storage_path: string; is_primary: boolean }[];
 };
 
@@ -100,7 +101,7 @@ type ScanHistoryItem = {
 
 export default function ScanPage() {
   const navigate = useNavigate();
-  const { items, add, remove, clear } = useScanCart();
+  const { items, add, setQuantity, remove, clear } = useScanCart();
 
   // Scan Modes: 'batch' (Outbound dispatch / to cart) | 'return' (Inbound check-in) | 'single' (Inspect item)
   const [mode, setMode] = useState<"batch" | "return" | "single">("batch");
@@ -117,6 +118,7 @@ export default function ScanPage() {
   const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState("");
   const [history, setHistory] = useState<ScanHistoryItem[]>([]);
+  const [lastScannedLabel, setLastScannedLabel] = useState<string | null>(null);
 
   // Revers Scanning modal state
   const [scannedRevers, setScannedRevers] = useState<ScannedReversGroup | null>(null);
@@ -155,12 +157,7 @@ export default function ScanPage() {
 
         if (coErr) throw coErr;
 
-        const { error: astErr } = await supabase
-          .from("assets")
-          .update({ status: "available" })
-          .eq("id", asset.id);
-
-        if (astErr) throw astErr;
+        await syncAssetStatusAfterReturn(asset.id);
 
         if (soundEnabled) playScanSuccess();
         toast.success(`Razduženo: ${asset.name} je sada u magacinu (Dostupno)`);
@@ -202,23 +199,25 @@ export default function ScanPage() {
           cleanCode.toUpperCase().startsWith("REV-") || cleanCode.includes("revers-");
 
         if (isReversCode) {
+          const revCode = cleanCode.toUpperCase();
           const revKey = cleanCode.replace(/^REV-/i, "").replace(/^revers-/i, "");
           const { data: revData } = await supabase
             .from("checkouts")
             .select(
-              `id, asset_id, event_id, checked_out_to_name, checked_out_at, expected_return_at, returned_at, condition_out, signature_path,
+              `id, asset_id, event_id, client_id, revers_code, quantity, checked_out_to_name, checked_out_at, expected_return_at, returned_at, condition_out, signature_path,
                assets:asset_id(id, code, name, serial_number),
+               clients:client_id(name),
                events:event_id(name, clients:client_id(name))`
             )
-            .or(`signature_path.ilike.%${revKey}%,id.ilike.${revKey}%`)
+            .or(`revers_code.eq.${revCode},signature_path.ilike.%${revKey}%,id.ilike.${revKey}%`)
             .order("checked_out_at", { ascending: false });
 
           if (revData && revData.length > 0) {
             const first = revData[0];
             const group: ScannedReversGroup = {
-              reversCode: cleanCode.toUpperCase(),
+              reversCode: first.revers_code || cleanCode.toUpperCase(),
               eventName: (first.events as any)?.name,
-              clientName: (first.events as any)?.clients?.name,
+              clientName: (first.clients as any)?.name || (first.events as any)?.clients?.name,
               checkedOutTo: first.checked_out_to_name || "Preuzimalac",
               checkedOutAt: first.checked_out_at,
               items: revData.map((c: any) => ({
@@ -253,7 +252,7 @@ export default function ScanPage() {
         const { data, error } = await supabase
           .from("assets")
           .select(
-            "*, categories:category_id(id, name), locations:current_location_id(id, name), asset_photos(storage_path, is_primary)"
+            "*, work_units:work_unit_id(id, code, name), asset_photos(storage_path, is_primary)"
           )
           .or(
             `code.eq.${cleanCode},qr_code.eq.${cleanCode},barcode.eq.${cleanCode},serial_number.eq.${cleanCode}`
@@ -335,20 +334,41 @@ export default function ScanPage() {
               }
             }
           } else if (mode === "batch") {
-            // OUTBOUND BATCH MODE: add to scan cart and keep scanning!
-            const ok = add({
-              id: assetData.id,
-              code: assetData.code,
-              name: assetData.name,
-              serial_number: assetData.serial_number,
-            });
+            // OUTBOUND BATCH MODE: check available quantity and add/increment in scan cart
+            const openMap = await getOpenCheckoutQtyMap([assetData.id]);
+            const totalQty = assetData.quantity ?? 1;
+            const availQty = Math.max(0, totalQty - (openMap.get(assetData.id) ?? 0));
+            const existingInCart = items.find((x) => x.id === assetData.id);
 
-            if (soundEnabled) playScanSuccess();
-
-            if (ok) {
-              toast.success(`+1 U korpu: ${assetData.name}`);
+            if (availQty <= 0) {
+              if (soundEnabled) playScanError();
+              setLastScannedLabel(`Nedostupno: ${assetData.name}`);
+              toast.error(`Sva količina artikla "${assetData.name}" je već zadužena.`);
+            } else if (existingInCart) {
+              const curQty = existingInCart.quantity ?? 1;
+              if (curQty < availQty) {
+                setQuantity(assetData.id, curQty + 1);
+                if (soundEnabled) playScanSuccess();
+                setLastScannedLabel(`${assetData.name} (${curQty + 1}/${availQty})`);
+                toast.success(`${assetData.name}: ${curQty + 1} / ${availQty} ${assetData.unit || "kom"}`);
+              } else {
+                if (soundEnabled) playScanSuccess();
+                setLastScannedLabel(`Maks u korpi: ${assetData.name}`);
+                toast.info(`Maksimalna raspoloživa količina u korpi: ${assetData.name} (${curQty}/${availQty})`);
+              }
             } else {
-              toast.info(`Već je u korpi: ${assetData.name}`);
+              add({
+                id: assetData.id,
+                code: assetData.code,
+                name: assetData.name,
+                serial_number: assetData.serial_number,
+                quantity: 1,
+                unit: assetData.unit,
+                max_quantity: availQty,
+              });
+              if (soundEnabled) playScanSuccess();
+              setLastScannedLabel(`+1 ${assetData.name}`);
+              toast.success(`+1 U korpu: ${assetData.name}`);
             }
             setCurrentAsset(assetData);
             setNotFoundCode(null);
@@ -369,7 +389,7 @@ export default function ScanPage() {
         setTimeout(() => setLastCode(null), 1200);
       }
     },
-    [loading, lastCode, mode, add, soundEnabled, autoReturnOk, handleExecuteReturnOk]
+    [loading, lastCode, mode, items, add, setQuantity, soundEnabled, autoReturnOk, handleExecuteReturnOk]
   );
 
   // Hardware USB/Bluetooth Barcode Scanner Keyboard Wedge Listener
@@ -405,12 +425,21 @@ export default function ScanPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleScan]);
 
-  const addToCart = (a: ScannedAsset) => {
+  const addToCart = async (a: ScannedAsset) => {
+    const openMap = await getOpenCheckoutQtyMap([a.id]);
+    const availQty = Math.max(0, (a.quantity ?? 1) - (openMap.get(a.id) ?? 0));
+    if (availQty <= 0) {
+      toast.error(`Artikal "${a.name}" nema raspoložive količine.`);
+      return;
+    }
     const ok = add({
       id: a.id,
       code: a.code,
       name: a.name,
       serial_number: a.serial_number,
+      quantity: 1,
+      unit: a.unit,
+      max_quantity: availQty,
     });
     if (ok) {
       toast.success(`Dodato u korpu: ${a.name}`);
@@ -445,7 +474,7 @@ export default function ScanPage() {
           })
           .eq("id", it.checkoutId);
 
-        await supabase.from("assets").update({ status: "available" }).eq("id", it.assetId);
+        await syncAssetStatusAfterReturn(it.assetId);
       }
 
       if (soundEnabled) playScanSuccess();
@@ -478,7 +507,7 @@ export default function ScanPage() {
         { header: "Tip", value: (r) => r.status },
         { header: "Artikal", value: (r) => r.asset?.name ?? r.note ?? "Nije pronađeno" },
         { header: "Status opreme", value: (r) => r.asset?.status ?? "" },
-        { header: "Lokacija", value: (r) => r.asset?.locations?.name ?? "" },
+        { header: "Radna jedinica", value: (r) => r.asset?.work_units ? formatWorkUnitLabel(r.asset.work_units) : "" },
       ]
     );
     toast.success("Istorija skeniranja je izvezena.");
@@ -539,12 +568,12 @@ export default function ScanPage() {
       />
 
       {/* Mode Switcher & Hardware Scanner Indicator */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 p-2.5 rounded-xl bg-card border shadow-xs">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-2">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 mb-4 p-2 sm:p-2.5 rounded-xl bg-card border shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+          <span className="hidden sm:inline text-xs font-semibold text-muted-foreground uppercase tracking-wider px-2">
             Režim rada:
           </span>
-          <div className="flex rounded-lg bg-muted p-1 gap-1 flex-wrap">
+          <div className="grid grid-cols-3 sm:inline-flex rounded-lg bg-muted p-1 gap-1 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => {
@@ -552,13 +581,14 @@ export default function ScanPage() {
                 setCurrentAsset(null);
                 setActiveCheckout(null);
               }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all flex items-center gap-1.5 ${
+              className={`min-h-11 sm:min-h-9 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1.5 ${
                 mode === "batch"
                   ? "bg-primary text-primary-foreground shadow-xs font-semibold"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Sparkles className="h-3.5 w-3.5" /> Izdavanje (U korpu)
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Izdavanje</span>
             </button>
             <button
               type="button"
@@ -567,13 +597,14 @@ export default function ScanPage() {
                 setCurrentAsset(null);
                 setActiveCheckout(null);
               }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all flex items-center gap-1.5 ${
+              className={`min-h-11 sm:min-h-9 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1.5 ${
                 mode === "return"
                   ? "bg-emerald-600 text-white shadow-xs font-semibold"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Undo2 className="h-3.5 w-3.5" /> Prijem (Razduživanje)
+              <Undo2 className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Prijem</span>
             </button>
             <button
               type="button"
@@ -582,53 +613,54 @@ export default function ScanPage() {
                 setCurrentAsset(null);
                 setActiveCheckout(null);
               }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
+              className={`min-h-11 sm:min-h-9 px-2 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center ${
                 mode === "single"
                   ? "bg-background text-foreground shadow-xs font-semibold"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              Info / Karton
+              <span className="truncate">Info</span>
             </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-3 px-2 text-xs text-muted-foreground">
+        <div className="flex items-center justify-between sm:justify-end gap-3 px-1 sm:px-2 text-xs text-muted-foreground">
           {mode === "return" && (
-            <label className="flex items-center gap-1.5 cursor-pointer select-none text-foreground font-medium bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/40 px-2 py-1 rounded-md">
+            <label className="flex items-center gap-2 cursor-pointer select-none text-foreground font-medium bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/40 px-3 py-1.5 rounded-lg min-h-10 sm:min-h-8">
               <input
                 type="checkbox"
                 checked={autoReturnOk}
                 onChange={(e) => setAutoReturnOk(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-emerald-500 accent-emerald-600"
+                className="h-4 w-4 rounded border-emerald-500 accent-emerald-600"
               />
               <span className="text-emerald-700 dark:text-emerald-300">1-sken auto prijem</span>
             </label>
           )}
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 ml-auto">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="hidden sm:inline">HID barkod aktivan</span>
+            <span className="text-[11px] sm:text-xs">HID barkod</span>
           </div>
         </div>
       </div>
 
       {/* Main Scanner Layout */}
-      <div className="grid lg:grid-cols-12 gap-6">
+      <div className={`grid lg:grid-cols-12 gap-4 sm:gap-6 ${items.length > 0 && mode === "batch" ? "pb-20 lg:pb-0" : ""}`}>
         {/* Left / Top: Mobile-First Camera Viewfinder */}
-        <div className="lg:col-span-7 space-y-4">
+        <div className="lg:col-span-7 space-y-3 sm:space-y-4">
           <Card className="overflow-hidden border-2 shadow-sm">
-            <CardContent className="p-3 sm:p-4 space-y-3">
+            <CardContent className="p-2.5 sm:p-4 space-y-3">
               <CameraScanner
                 onScan={handleScan}
                 paused={isCameraPaused}
                 fullscreen={fullscreen}
                 onToggleFullscreen={() => setFullscreen((f) => !f)}
+                lastScannedLabel={lastScannedLabel}
               />
 
               {/* Manual Barcode Entry Bar */}
               <form
-                className="flex gap-2 pt-2"
+                className="flex gap-2 pt-1"
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (manualCode.trim()) {
@@ -639,26 +671,29 @@ export default function ScanPage() {
               >
                 <div className="relative flex-1">
                   <Input
+                    type="search"
+                    enterKeyHint="search"
                     placeholder={
                       mode === "return"
-                        ? "Unesi šifru, QR, barkod ili REV-XXXX za prijem..."
+                        ? "Unesi šifru, QR ili REV-XXXX za prijem..."
                         : "Unesi šifru, QR ili barkod ručno..."
                     }
                     value={manualCode}
                     onChange={(e) => setManualCode(e.target.value)}
-                    className="h-10 pr-8"
+                    className="min-h-11 sm:min-h-10 pr-10 text-base sm:text-sm"
                   />
                   {manualCode && (
                     <button
                       type="button"
+                      aria-label="Obriši unos"
                       onClick={() => setManualCode("")}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 h-9 w-9 grid place-items-center text-muted-foreground hover:text-foreground"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <X className="h-4 w-4" />
                     </button>
                   )}
                 </div>
-                <Button type="submit" variant="secondary" className="h-10 px-4 font-semibold">
+                <Button type="submit" variant="secondary" className="min-h-11 sm:min-h-10 px-4 font-semibold">
                   Traži
                 </Button>
               </form>
@@ -754,17 +789,11 @@ export default function ScanPage() {
                             )}
                           </div>
 
-                          <div className="flex items-center gap-3 text-xs text-muted-foreground mt-2">
-                            {currentAsset.categories?.name && (
-                              <span className="flex items-center gap-1">
-                                <Tag className="h-3.5 w-3.5 text-muted-foreground" />
-                                {currentAsset.categories.name}
-                              </span>
-                            )}
-                            {currentAsset.locations?.name && (
-                              <span className="flex items-center gap-1">
-                                <MapPin className="h-3.5 w-3.5 text-muted-foreground" />
-                                {currentAsset.locations.name}
+                          <div className="flex items-center gap-3 text-xs text-muted-foreground mt-2 flex-wrap">
+                            {currentAsset.work_units && (
+                              <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
+                                <Building2 className="h-3.5 w-3.5" />
+                                {formatWorkUnitLabel(currentAsset.work_units)}
                               </span>
                             )}
                           </div>
@@ -987,20 +1016,50 @@ export default function ScanPage() {
                         {items.map((it) => (
                           <li
                             key={it.id}
-                            className="flex items-center justify-between p-3 text-sm hover:bg-muted/30 transition-colors"
+                            className="flex items-center justify-between gap-2 p-3 text-sm hover:bg-muted/30 transition-colors"
                           >
                             <div className="min-w-0 flex-1 pr-2">
                               <div className="font-medium truncate">{it.name}</div>
                               <div className="text-xs text-muted-foreground font-mono">
                                 {it.code}
                                 {it.serial_number ? ` · S/N: ${it.serial_number}` : ""}
+                                {(it.max_quantity ?? 1) > 1 && ` · Maks: ${it.max_quantity} ${it.unit || "kom"}`}
                               </div>
                             </div>
+                            {(it.max_quantity ?? 1) > 1 && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="outline"
+                                  aria-label="Smanji količinu"
+                                  className="h-10 w-10 sm:h-8 sm:w-8"
+                                  onClick={() => setQuantity(it.id, (it.quantity ?? 1) - 1)}
+                                  disabled={(it.quantity ?? 1) <= 1}
+                                >
+                                  <Minus className="h-3.5 w-3.5" />
+                                </Button>
+                                <span className="w-8 text-center text-sm sm:text-xs font-mono font-semibold">
+                                  {it.quantity ?? 1}
+                                </span>
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="outline"
+                                  aria-label="Povećaj količinu"
+                                  className="h-10 w-10 sm:h-8 sm:w-8"
+                                  onClick={() => setQuantity(it.id, (it.quantity ?? 1) + 1)}
+                                  disabled={(it.quantity ?? 1) >= (it.max_quantity ?? 1)}
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            )}
                             <Button
                               size="icon"
                               variant="ghost"
                               onClick={() => remove(it.id)}
-                              className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                              className="h-10 w-10 sm:h-8 sm:w-8 text-muted-foreground hover:text-destructive shrink-0"
                               aria-label="Ukloni"
                             >
                               <Trash2 className="h-4 w-4" />
@@ -1108,25 +1167,25 @@ export default function ScanPage() {
         </div>
       </div>
 
-      {/* Floating Bottom Mobile Dock for Cart Checkout */}
+      {/* Floating Bottom Mobile Dock for Cart Checkout (positioned cleanly above AppShell bottom nav) */}
       {items.length > 0 && mode === "batch" && (
-        <div className="fixed bottom-4 inset-x-4 sm:hidden z-40">
-          <div className="bg-primary text-primary-foreground p-3 rounded-2xl shadow-xl flex items-center justify-between border border-white/20 backdrop-blur-md">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center font-bold text-xs">
-                {items.length}
+        <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] inset-x-3 lg:hidden z-40">
+          <div className="bg-primary text-primary-foreground p-2.5 pl-3.5 rounded-2xl shadow-xl flex items-center justify-between gap-3 border border-white/20 backdrop-blur-md">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center font-bold text-xs shrink-0">
+                {items.reduce((s, it) => s + (it.quantity ?? 1), 0)}
               </div>
-              <div className="text-xs font-medium">
-                {items.length === 1 ? "1 stavka u korpi" : `${items.length} stavki u korpi`}
+              <div className="text-xs font-medium truncate">
+                {items.length === 1 ? "1 stavka za izdavanje" : `${items.length} stavki za izdavanje`}
               </div>
             </div>
             <Button
               size="sm"
               variant="secondary"
               onClick={() => setBulkOpen(true)}
-              className="font-semibold text-xs shadow-xs"
+              className="min-h-10 px-4 font-semibold text-xs shadow-xs shrink-0"
             >
-              Zaduži sve <ArrowRight className="ml-1 h-3.5 w-3.5" />
+              Izdaj sve <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
             </Button>
           </div>
         </div>
@@ -1231,15 +1290,14 @@ export default function ScanPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Bulk Checkout Modal with Digital Signature */}
-      <BulkCheckoutDialog
+      {/* Unified 3-step Checkout Wizard */}
+      <CheckoutWizard
         open={bulkOpen}
         onOpenChange={setBulkOpen}
-        items={items}
-        onRemoveItem={remove}
+        prefillAssets={items}
+        initialStep={items.length > 0 ? 1 : 0}
         onDone={() => {
           clear();
-          navigate("/checkouts");
         }}
       />
 

@@ -21,6 +21,7 @@ import {
   Legend,
 } from "recharts";
 import { formatRSD } from "@/lib/format";
+import { formatWorkUnitLabel } from "@/components/assets/WorkUnitDialog";
 import { Button } from "@/components/ui/button";
 import { exportCsv } from "@/lib/csv";
 import { toast } from "sonner";
@@ -32,7 +33,7 @@ import {
   PieChart as PieChartIcon, 
   Activity, 
   BarChart3,
-  Layers,
+  Building2,
   FileSpreadsheet
 } from "lucide-react";
 
@@ -184,28 +185,32 @@ export default function Reports() {
     },
   });
 
-  const { data: categoryUtilization } = useQuery({
-    queryKey: ["report-category-utilization"],
+  const { data: workUnitUtilization } = useQuery({
+    queryKey: ["report-work-unit-utilization"],
     queryFn: async () => {
-      const { data: categories } = await supabase.from("categories").select("id, name");
-      const { data: assets } = await supabase.from("assets").select("id, category_id, status");
+      const { data: workUnits } = await supabase
+        .from("work_units")
+        .select("id, code, name, sort_order")
+        .order("sort_order", { ascending: true })
+        .order("code", { ascending: true });
+      const { data: assets } = await supabase.from("assets").select("id, work_unit_id, status");
 
-      if (!categories || !assets) return [];
+      if (!workUnits || !assets) return [];
 
-      return categories
-        .map((cat) => {
-          const catAssets = assets.filter((a) => a.category_id === cat.id);
-          const total = catAssets.length;
-          const active = catAssets.filter(
+      return workUnits
+        .map((wu) => {
+          const wuAssets = assets.filter((a) => a.work_unit_id === wu.id);
+          const total = wuAssets.length;
+          const active = wuAssets.filter(
             (a) => a.status === "at_event" || a.status === "in_transit" || a.status === "reserved"
           ).length;
-          const inService = catAssets.filter((a) => a.status === "in_service" || a.status === "damaged").length;
-          const available = catAssets.filter((a) => a.status === "available").length;
+          const inService = wuAssets.filter((a) => a.status === "in_service" || a.status === "damaged").length;
+          const available = wuAssets.filter((a) => a.status === "available").length;
           const rate = total > 0 ? Math.round((active / total) * 100) : 0;
 
           return {
-            id: cat.id,
-            name: cat.name,
+            id: wu.id,
+            name: formatWorkUnitLabel(wu),
             total,
             active,
             available,
@@ -213,7 +218,7 @@ export default function Reports() {
             rate,
           };
         })
-        .filter((c) => c.total > 0)
+        .filter((u) => u.total > 0)
         .sort((a, b) => b.rate - a.rate);
     },
   });
@@ -241,7 +246,7 @@ export default function Reports() {
   const onExportFinance = async () => {
     const { data, error } = await supabase
       .from("assets")
-      .select("code,name,serial_number,status,purchase_date,purchase_value,current_value,depreciation_rate,depreciation_method");
+      .select("code,name,serial_number,status,purchase_date,purchase_value,current_value");
     if (error) {
       toast.error(error.message);
       return;
@@ -259,8 +264,6 @@ export default function Reports() {
       { header: "Datum nabavke", value: (a) => a.purchase_date ?? "" },
       { header: "Nabavna vrednost", value: (a) => a.purchase_value ?? "" },
       { header: "Trenutna vrednost", value: (a) => a.current_value ?? "" },
-      { header: "Stopa amortizacije", value: (a) => a.depreciation_rate ?? "" },
-      { header: "Metod amortizacije", value: (a) => a.depreciation_method ?? "" },
     ]);
     toast.success(`Izvezeno ${rows.length} stavki`);
   };
@@ -312,7 +315,7 @@ export default function Reports() {
             <div className="p-2 rounded-lg bg-rose-500/10 text-rose-400">
               <TrendingDown className="h-5 w-5" />
             </div>
-            <div className="text-xs text-slate-400 uppercase tracking-wide font-medium">Amortizacija</div>
+            <div className="text-xs text-slate-400 uppercase tracking-wide font-medium">Razlika vrednosti</div>
           </div>
           <div className="text-3xl font-bold text-slate-100 tracking-tight">
             {formatRSD((valueData?.purchase ?? 0) - (valueData?.current ?? 0))}
@@ -407,42 +410,42 @@ export default function Reports() {
           </CardContent>
         </Card>
 
-        {/* Iskorišćenost opreme po kategorijama */}
+        {/* Iskorišćenost opreme po radnim jedinicama */}
         <Card className="glass-card overflow-hidden lg:col-span-2">
           <CardHeader className="bg-muted/40 border-b border-border pb-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
               <CardTitle className="text-base flex items-center gap-2">
-                <Layers className="h-4 w-4 text-purple-600 dark:text-purple-400" />
-                Iskorišćenost opreme po kategorijama
+                <Building2 className="h-4 w-4 text-amber-500" />
+                Iskorišćenost opreme po radnim jedinicama (RJ)
               </CardTitle>
               <span className="text-xs text-muted-foreground">
-                Procenat angažovanih resursa (na terenu ili rezervisano) naspram ukupnog broja komada
+                Procenat angažovanih resursa (na terenu ili rezervisano) naspram ukupnog broja artikala
               </span>
             </div>
           </CardHeader>
           <CardContent className="p-4 sm:p-6">
-            {!categoryUtilization?.length ? (
-              <div className="py-8 text-center text-sm text-muted-foreground">Nema podataka o kategorijama.</div>
+            {!workUnitUtilization?.length ? (
+              <div className="py-8 text-center text-sm text-muted-foreground">Nema podataka o radnim jedinicama.</div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {categoryUtilization.map((cat) => (
-                  <div key={cat.id} className="p-3.5 rounded-xl border bg-card/60 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-sm text-foreground">{cat.name}</span>
+                {workUnitUtilization.map((wu) => (
+                  <div key={wu.id} className="p-3.5 rounded-xl border bg-card/60 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm text-foreground truncate">{wu.name}</span>
                       <Badge
-                        variant={cat.rate > 60 ? "default" : cat.rate > 25 ? "secondary" : "outline"}
-                        className="text-xs font-mono font-bold"
+                        variant={wu.rate > 60 ? "default" : wu.rate > 25 ? "secondary" : "outline"}
+                        className="text-xs font-mono font-bold shrink-0"
                       >
-                        {cat.rate}% angažovano
+                        {wu.rate}% angažovano
                       </Badge>
                     </div>
-                    <Progress value={cat.rate} className="h-2" />
+                    <Progress value={wu.rate} className="h-2" />
                     <div className="flex items-center justify-between text-xs text-muted-foreground font-medium pt-0.5">
-                      <span>Ukupno: <strong className="text-foreground">{cat.total} kom.</strong></span>
-                      <span className="text-blue-600 dark:text-blue-400">Na terenu: {cat.active}</span>
-                      <span className="text-emerald-600 dark:text-emerald-400">Dostupno: {cat.available}</span>
-                      {cat.inService > 0 && (
-                        <span className="text-rose-600 dark:text-rose-400">Servis: {cat.inService}</span>
+                      <span>Ukupno: <strong className="text-foreground">{wu.total} art.</strong></span>
+                      <span className="text-blue-600 dark:text-blue-400">Na terenu: {wu.active}</span>
+                      <span className="text-emerald-600 dark:text-emerald-400">Dostupno: {wu.available}</span>
+                      {wu.inService > 0 && (
+                        <span className="text-rose-600 dark:text-rose-400">Servis: {wu.inService}</span>
                       )}
                     </div>
                   </div>

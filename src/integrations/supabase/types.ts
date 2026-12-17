@@ -140,6 +140,8 @@ export type Database = {
           status: Database["public"]["Enums"]["asset_status"]
           unit: string | null
           updated_at: string
+          work_unit_id: string | null
+          written_off_value: number | null
         }
         Insert: {
           barcode?: string | null
@@ -163,6 +165,8 @@ export type Database = {
           status?: Database["public"]["Enums"]["asset_status"]
           unit?: string | null
           updated_at?: string
+          work_unit_id?: string | null
+          written_off_value?: number | null
         }
         Update: {
           barcode?: string | null
@@ -186,6 +190,8 @@ export type Database = {
           status?: Database["public"]["Enums"]["asset_status"]
           unit?: string | null
           updated_at?: string
+          work_unit_id?: string | null
+          written_off_value?: number | null
         }
         Relationships: [
           {
@@ -200,6 +206,13 @@ export type Database = {
             columns: ["current_location_id"]
             isOneToOne: false
             referencedRelation: "locations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assets_work_unit_id_fkey"
+            columns: ["work_unit_id"]
+            isOneToOne: false
+            referencedRelation: "work_units"
             referencedColumns: ["id"]
           },
         ]
@@ -276,6 +289,7 @@ export type Database = {
           checked_out_by: string | null
           checked_out_to: string | null
           checked_out_to_name: string | null
+          client_id: string | null
           condition_in: string | null
           condition_out: string | null
           created_at: string
@@ -283,9 +297,12 @@ export type Database = {
           expected_return_at: string | null
           id: string
           notes: string | null
+          quantity: number
+          recipient_phone: string | null
           return_received_by: string | null
           return_signature_path: string | null
           returned_at: string | null
+          revers_code: string | null
           signature_path: string | null
           updated_at: string
         }
@@ -295,6 +312,7 @@ export type Database = {
           checked_out_by?: string | null
           checked_out_to?: string | null
           checked_out_to_name?: string | null
+          client_id?: string | null
           condition_in?: string | null
           condition_out?: string | null
           created_at?: string
@@ -302,9 +320,12 @@ export type Database = {
           expected_return_at?: string | null
           id?: string
           notes?: string | null
+          quantity?: number
+          recipient_phone?: string | null
           return_received_by?: string | null
           return_signature_path?: string | null
           returned_at?: string | null
+          revers_code?: string | null
           signature_path?: string | null
           updated_at?: string
         }
@@ -314,6 +335,7 @@ export type Database = {
           checked_out_by?: string | null
           checked_out_to?: string | null
           checked_out_to_name?: string | null
+          client_id?: string | null
           condition_in?: string | null
           condition_out?: string | null
           created_at?: string
@@ -321,9 +343,12 @@ export type Database = {
           expected_return_at?: string | null
           id?: string
           notes?: string | null
+          quantity?: number
+          recipient_phone?: string | null
           return_received_by?: string | null
           return_signature_path?: string | null
           returned_at?: string | null
+          revers_code?: string | null
           signature_path?: string | null
           updated_at?: string
         }
@@ -333,6 +358,13 @@ export type Database = {
             columns: ["asset_id"]
             isOneToOne: false
             referencedRelation: "assets"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "checkouts_client_id_fkey"
+            columns: ["client_id"]
+            isOneToOne: false
+            referencedRelation: "clients"
             referencedColumns: ["id"]
           },
           {
@@ -590,6 +622,7 @@ export type Database = {
           status: Database["public"]["Enums"]["inventory_status"]
           type: Database["public"]["Enums"]["inventory_type"]
           updated_at: string
+          work_unit_id: string | null
         }
         Insert: {
           completed_at?: string | null
@@ -603,6 +636,7 @@ export type Database = {
           status?: Database["public"]["Enums"]["inventory_status"]
           type?: Database["public"]["Enums"]["inventory_type"]
           updated_at?: string
+          work_unit_id?: string | null
         }
         Update: {
           completed_at?: string | null
@@ -616,6 +650,7 @@ export type Database = {
           status?: Database["public"]["Enums"]["inventory_status"]
           type?: Database["public"]["Enums"]["inventory_type"]
           updated_at?: string
+          work_unit_id?: string | null
         }
         Relationships: [
           {
@@ -623,6 +658,13 @@ export type Database = {
             columns: ["location_id"]
             isOneToOne: false
             referencedRelation: "locations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "inventories_work_unit_id_fkey"
+            columns: ["work_unit_id"]
+            isOneToOne: false
+            referencedRelation: "work_units"
             referencedColumns: ["id"]
           },
         ]
@@ -823,6 +865,36 @@ export type Database = {
           id?: string
           role?: Database["public"]["Enums"]["app_role"]
           user_id?: string
+        }
+        Relationships: []
+      }
+      work_units: {
+        Row: {
+          code: string
+          created_at: string
+          description: string | null
+          id: string
+          name: string
+          sort_order: number
+          updated_at: string
+        }
+        Insert: {
+          code: string
+          created_at?: string
+          description?: string | null
+          id?: string
+          name: string
+          sort_order?: number
+          updated_at?: string
+        }
+        Update: {
+          code?: string
+          created_at?: string
+          description?: string | null
+          id?: string
+          name?: string
+          sort_order?: number
+          updated_at?: string
         }
         Relationships: []
       }

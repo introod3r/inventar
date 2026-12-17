@@ -7,7 +7,6 @@ import {
   CalendarRange,
   ClipboardList,
   Wrench,
-  MapPin,
   Settings,
   LogOut,
   Menu,
@@ -19,7 +18,6 @@ import {
   History,
   DatabaseBackup,
   ShieldAlert,
-  Tags,
   Activity,
   Building2,
   Cpu,
@@ -84,8 +82,8 @@ const NAV_DAILY: NavItem[] = [
 
 const NAV_CATALOGS: NavItem[] = [
   { to: "/assets", label: "Katalog Opreme", icon: Package, color: "text-indigo-500 dark:text-indigo-400", bg: "bg-indigo-500/15" },
+  { to: "/settings/work-units", label: "Radne Jedinice", icon: Building2, color: "text-amber-500 dark:text-amber-400", bg: "bg-amber-500/15" },
   { to: "/clients", label: "Baza Klijenata", icon: Users, color: "text-sky-500 dark:text-sky-400", bg: "bg-sky-500/15" },
-  { to: "/locations", label: "Lokacije", icon: MapPin, color: "text-cyan-500 dark:text-cyan-400", bg: "bg-cyan-500/15" },
   { to: "/calendar", label: "Kalendar", icon: CalendarRange, color: "text-pink-500 dark:text-pink-400", bg: "bg-pink-500/15" },
   { to: "/inventories", label: "Popisi", icon: ClipboardList, color: "text-teal-500 dark:text-teal-400", bg: "bg-teal-500/15" },
   { to: "/reports", label: "Izveštaji", icon: BarChart3, color: "text-violet-500 dark:text-violet-400", bg: "bg-violet-500/15" },
@@ -163,9 +161,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </NavLink>
                 <NavLink to="/settings/infosys" onClick={() => setMobileOpen(false)} className={({ isActive }) => `flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors ${isActive ? "bg-primary/10 text-primary font-medium" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}>
                   <Cpu className="w-5 h-5 text-sky-500" /> InfoSys ERP
-                </NavLink>
-                <NavLink to="/settings/categories" onClick={() => setMobileOpen(false)} className={({ isActive }) => `flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors ${isActive ? "bg-primary/10 text-primary font-medium" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}>
-                  <Tags className="w-5 h-5" /> Šifarnici
                 </NavLink>
                 <NavLink to="/settings/users" onClick={() => setMobileOpen(false)} className={({ isActive }) => `flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors ${isActive ? "bg-primary/10 text-primary font-medium" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}>
                   <Users className="w-5 h-5" /> Korisnici

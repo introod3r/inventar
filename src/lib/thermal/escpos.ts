@@ -8,10 +8,10 @@ import type { ThermalReceiptData, ThermalRollWidth } from "./types";
 
 export class EscPosBuilder {
   private buffer: number[] = [];
-  private rollWidth: ThermalRollWidth;
+  private rollWidth: 58 | 80;
 
   constructor(rollWidth: ThermalRollWidth = 80) {
-    this.rollWidth = rollWidth;
+    this.rollWidth = rollWidth === 58 ? 58 : 80;
     this.init();
   }
 
@@ -315,11 +315,12 @@ export function buildThermalReceiptEscPos(
 
   data.items.forEach((item, index) => {
     const idxStr = `${index + 1}. `;
-    const nameWithIdx = idxStr + item.name;
+    const qtySuffix = item.quantity && item.quantity > 1 ? ` (${item.quantity}${item.unit || "kom"})` : "";
+    const nameWithIdx = idxStr + item.name + qtySuffix;
     if (rollWidth === 80) {
-      p.tableRow(item.code, nameWithIdx, item.serialNumber || "-");
+      p.tableRow(item.code, nameWithIdx, item.serialNumber || (item.quantity ? `${item.quantity}` : "-"));
     } else {
-      p.tableRow(item.code, nameWithIdx, "1");
+      p.tableRow(item.code, nameWithIdx, String(item.quantity ?? 1));
     }
   });
 

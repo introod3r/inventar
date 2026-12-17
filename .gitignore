@@ -28,3 +28,10 @@ dist-ssr
 
 # AI Assistant artifacts
 artifacts/
+
+# Company import CSVs & local database backups
+INVENTAR_za_import.csv
+uvoz_opreme.csv
+*.backup.sql
+supabase_backup*.sql
+.env.deploy.local

@@ -5,6 +5,9 @@ export type CartItem = {
   code: string;
   name: string;
   serial_number?: string | null;
+  quantity?: number;
+  unit?: string | null;
+  max_quantity?: number;
 };
 
 const KEY = "eventasset.scan-cart";
@@ -48,8 +51,17 @@ export function useScanCart() {
   const add = useCallback((item: CartItem) => {
     const cur = read();
     if (cur.some((x) => x.id === item.id)) return false;
-    persist([...cur, item]);
+    persist([...cur, { ...item, quantity: item.quantity ?? 1 }]);
     return true;
+  }, []);
+
+  const setQuantity = useCallback((id: string, quantity: number) => {
+    const next = read().map((x) => {
+      if (x.id !== id) return x;
+      const clamped = Math.max(1, x.max_quantity ? Math.min(x.max_quantity, quantity) : quantity);
+      return { ...x, quantity: clamped };
+    });
+    persist(next);
   }, []);
 
   const remove = useCallback((id: string) => {
@@ -58,5 +70,5 @@ export function useScanCart() {
 
   const clear = useCallback(() => persist([]), []);
 
-  return { items, add, remove, clear };
+  return { items, add, setQuantity, remove, clear };
 }

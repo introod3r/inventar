@@ -20,3 +20,10 @@ export function initials(name?: string | null) {
   const parts = name.trim().split(/\s+/).slice(0, 2);
   return parts.map((p) => p[0]?.toUpperCase() ?? "").join("");
 }
+
+/** Formats integer or decimal quantity cleanly (e.g. 5.000 -> "5", 12.500 -> "12.5") */
+export function formatQty(qty: number | null | undefined): string {
+  if (qty == null || Number.isNaN(qty)) return "0";
+  const rounded = Math.round(qty * 1000) / 1000;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}

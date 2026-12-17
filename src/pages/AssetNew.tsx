@@ -10,8 +10,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
-import { calculateBookValue } from "@/lib/calculations";
+import { Loader2, Plus } from "lucide-react";
+import { WorkUnitDialog, formatWorkUnitLabel, type WorkUnitItem } from "@/components/assets/WorkUnitDialog";
 
 
 export default function AssetNew() {
@@ -19,6 +19,7 @@ export default function AssetNew() {
   const [searchParams] = useSearchParams();
   const initCode = searchParams.get("code") ?? "";
   const [saving, setSaving] = useState(false);
+  const [wuDialogOpen, setWuDialogOpen] = useState(false);
   const [form, setForm] = useState({
     code: initCode,
     name: "",
@@ -28,20 +29,18 @@ export default function AssetNew() {
     barcode: "",
     purchase_date: "",
     purchase_value: "",
+    written_off_value: "",
+    current_value: "",
     depreciation_rate: "",
-    category_id: "",
-    current_location_id: "",
+    work_unit_id: "",
     quantity: "1",
-    unit: "kom",
+    unit: "KOM",
   });
 
-  const { data: locations } = useQuery({
-    queryKey: ["locations-flat"],
-    queryFn: async () => (await supabase.from("locations").select("id,name").order("name")).data ?? [],
-  });
-  const { data: categories } = useQuery({
-    queryKey: ["categories-flat"],
-    queryFn: async () => (await supabase.from("categories").select("id,name").order("name")).data ?? [],
+  const { data: workUnits } = useQuery({
+    queryKey: ["work-units"],
+    queryFn: async () =>
+      ((await supabase.from("work_units").select("id,code,name,description,sort_order").order("sort_order").order("code")).data ?? []) as WorkUnitItem[],
   });
 
   const onSubmit = async (e: React.FormEvent) => {
@@ -49,6 +48,11 @@ export default function AssetNew() {
     setSaving(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
+      const purchaseVal = form.purchase_value.trim() !== "" ? Number(form.purchase_value) : null;
+      const writtenOffVal = form.written_off_value.trim() !== "" ? Number(form.written_off_value) : null;
+      const currentVal = form.current_value.trim() !== "" ? Number(form.current_value) : purchaseVal;
+      const amortRate = form.depreciation_rate.trim() !== "" ? Number(form.depreciation_rate) : null;
+      const parsedQty = form.quantity.trim() !== "" ? Number(form.quantity) : 1;
       const { data, error } = await supabase
         .from("assets")
         .insert({
@@ -59,17 +63,13 @@ export default function AssetNew() {
           qr_code: form.qr_code.trim() || form.code.trim(),
           barcode: form.barcode.trim() || null,
           purchase_date: form.purchase_date || null,
-          purchase_value: form.purchase_value ? Number(form.purchase_value) : null,
-          depreciation_rate: form.depreciation_rate ? Number(form.depreciation_rate) : null,
-          current_value: calculateBookValue(
-            form.purchase_value ? Number(form.purchase_value) : null,
-            form.purchase_date || null,
-            form.depreciation_rate ? Number(form.depreciation_rate) : null
-          ),
-          category_id: form.category_id || null,
-          current_location_id: form.current_location_id || null,
-          quantity: Number(form.quantity) || 1,
-          unit: form.unit || "kom",
+          purchase_value: purchaseVal,
+          written_off_value: writtenOffVal,
+          current_value: currentVal,
+          depreciation_rate: amortRate,
+          work_unit_id: form.work_unit_id || null,
+          quantity: Number.isFinite(parsedQty) ? parsedQty : 1,
+          unit: form.unit || "KOM",
           created_by: user?.id ?? null,
         })
         .select("id")
@@ -106,51 +106,47 @@ export default function AssetNew() {
             <Field label="QR kod">
               <Input value={form.qr_code} onChange={(e) => setForm({ ...form, qr_code: e.target.value })} placeholder="Default = šifra" />
             </Field>
-            <Field label="Kategorija">
-              <Select value={form.category_id} onValueChange={(v) => setForm({ ...form, category_id: v })}>
-                <SelectTrigger><SelectValue placeholder="Izaberi…" /></SelectTrigger>
-                <SelectContent>
-                  {categories?.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
+            <Field label="Radna jedinica (RJ)">
+              <div className="flex gap-1.5">
+                <Select value={form.work_unit_id} onValueChange={(v) => setForm({ ...form, work_unit_id: v })}>
+                  <SelectTrigger className="flex-1"><SelectValue placeholder="Izaberi radnu jedinicu…" /></SelectTrigger>
+                  <SelectContent>
+                    {workUnits?.map((wu) => (
+                      <SelectItem key={wu.id} value={wu.id}>{formatWorkUnitLabel(wu)}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={() => setWuDialogOpen(true)}
+                  title="Dodaj novu radnu jedinicu"
+                >
+                  <Plus className="h-4 w-4" />
+                </Button>
+              </div>
             </Field>
-            <Field label="Lokacija">
-              <Select value={form.current_location_id} onValueChange={(v) => setForm({ ...form, current_location_id: v })}>
-                <SelectTrigger><SelectValue placeholder="Izaberi…" /></SelectTrigger>
-                <SelectContent>
-                  {locations?.map((l) => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="Datum nabavke">
+            <Field label="Dat. aktiv. / nabavke">
               <Input type="date" value={form.purchase_date} onChange={(e) => setForm({ ...form, purchase_date: e.target.value })} />
             </Field>
             <Field label="Nabavna vrednost (RSD)">
               <Input type="number" step="0.01" value={form.purchase_value} onChange={(e) => setForm({ ...form, purchase_value: e.target.value })} />
             </Field>
-            <Field label="Amortizacija (% godišnje)">
-              <Input type="number" step="0.1" min="0" max="100" value={form.depreciation_rate} onChange={(e) => setForm({ ...form, depreciation_rate: e.target.value })} placeholder="npr. 15.5" />
+            <Field label="Otpisna vrednost (RSD)">
+              <Input type="number" step="0.01" value={form.written_off_value} onChange={(e) => setForm({ ...form, written_off_value: e.target.value })} />
             </Field>
-            <Field label="Knjigovodstvena vrednost">
-              <div className="flex h-9 w-full items-center rounded-md border border-input bg-muted/50 px-3 text-sm text-muted-foreground">
-                {calculateBookValue(
-                  form.purchase_value ? Number(form.purchase_value) : null,
-                  form.purchase_date || null,
-                  form.depreciation_rate ? Number(form.depreciation_rate) : null
-                ) !== null
-                  ? `${calculateBookValue(
-                      form.purchase_value ? Number(form.purchase_value) : null,
-                      form.purchase_date || null,
-                      form.depreciation_rate ? Number(form.depreciation_rate) : null
-                    )?.toLocaleString("sr-RS", { maximumFractionDigits: 2 })} RSD`
-                  : "—"}
-              </div>
+            <Field label="Sadašnja / trenutna vrednost (RSD)">
+              <Input type="number" step="0.01" value={form.current_value} onChange={(e) => setForm({ ...form, current_value: e.target.value })} placeholder="Ako je prazno = nabavna" />
+            </Field>
+            <Field label="Stopa amortizacije (%)">
+              <Input type="number" step="0.01" min="0" max="100" value={form.depreciation_rate} onChange={(e) => setForm({ ...form, depreciation_rate: e.target.value })} placeholder="npr. 15" />
             </Field>
             <Field label="Količina">
-              <Input type="number" min="1" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
+              <Input type="number" step="any" min="0" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
             </Field>
-            <Field label="Jedinica mere">
-              <Input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} />
+            <Field label="Jedinica mere (JM)">
+              <Input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} placeholder="KOM, M², PAK..." />
             </Field>
             <div className="sm:col-span-2">
               <Field label="Opis">
@@ -168,6 +164,11 @@ export default function AssetNew() {
           </form>
         </CardContent>
       </Card>
+      <WorkUnitDialog
+        open={wuDialogOpen}
+        onOpenChange={setWuDialogOpen}
+        onSaved={(wu) => setForm((prev) => ({ ...prev, work_unit_id: wu.id }))}
+      />
     </PageContainer>
   );
 }

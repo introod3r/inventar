@@ -56,7 +56,18 @@ export class ErrorBoundary extends Component<Props, State> {
               <Button
                 variant="outline"
                 className="border-slate-800 hover:bg-slate-800 text-slate-300 gap-2"
-                onClick={() => this.setState({ hasError: false, error: null })}
+                onClick={() => {
+                  const msg = this.state.error?.message || "";
+                  if (
+                    msg.includes("Failed to fetch dynamically imported module") ||
+                    msg.includes("Importing a module script failed") ||
+                    msg.includes("Loading chunk")
+                  ) {
+                    window.location.reload();
+                    return;
+                  }
+                  this.setState({ hasError: false, error: null });
+                }}
               >
                 <RefreshCw className="w-4 h-4" /> Pokušaj ponovo
               </Button>

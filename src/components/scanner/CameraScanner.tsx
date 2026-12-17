@@ -39,11 +39,19 @@ export function CameraScanner({
   paused = false,
   fullscreen = false,
   onToggleFullscreen,
+  compact = false,
+  autoStart = false,
+  lastScannedLabel = null,
+  muteAudioFeedback = false,
 }: {
   onScan: (r: ScanResult) => void;
   paused?: boolean;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  compact?: boolean;
+  autoStart?: boolean;
+  lastScannedLabel?: string | null;
+  muteAudioFeedback?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -104,8 +112,10 @@ export function CameraScanner({
       }
       lastCodeTimeRef.current = { code, time: now };
 
-      // Trigger audio & haptic feedback
-      playScanSuccess();
+      // Trigger audio & haptic feedback unless caller handles sound after async lookup
+      if (!muteAudioFeedback) {
+        playScanSuccess();
+      }
 
       // Visual flash on viewfinder
       setFlashFeedback(true);
@@ -113,7 +123,7 @@ export function CameraScanner({
 
       onScan({ code, format });
     },
-    [paused, onScan]
+    [paused, onScan, muteAudioFeedback]
   );
 
   // Apply hardware refocus
@@ -307,7 +317,7 @@ export function CameraScanner({
   }, [devices, deviceId]);
 
   // Start Camera Stream
-  const startCamera = async () => {
+  const startCamera = useCallback(async () => {
     setError(null);
 
     if (!isSecure) {
@@ -343,7 +353,15 @@ export function CameraScanner({
         setError(err.message || "Greška pri pristupu kameri.");
       }
     }
-  };
+  }, [isSecure, hasMediaApi]);
+
+  const autoStartedRef = useRef(false);
+  useEffect(() => {
+    if (autoStart && !autoStartedRef.current && !active && !paused) {
+      autoStartedRef.current = true;
+      startCamera();
+    }
+  }, [autoStart, active, paused, startCamera]);
 
   // Main Stream Lifecycle & Scanning Loop
   useEffect(() => {
@@ -578,10 +596,12 @@ export function CameraScanner({
       {/* Viewfinder Frame with Tap-to-focus and Touch Gestures */}
       <div
         ref={containerRef}
-        className={`relative w-full bg-black rounded-2xl overflow-hidden cursor-pointer select-none transition-all duration-300 shadow-xl ${
+        className={`relative w-full bg-black overflow-hidden cursor-pointer select-none transition-all duration-300 shadow-xl ${
           fullscreen
-            ? "fixed inset-0 z-50 rounded-none h-screen"
-            : "aspect-3/4 sm:aspect-16/10 max-h-[70vh]"
+            ? "fixed inset-0 z-50 rounded-none h-dvh pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]"
+            : compact
+              ? "rounded-xl aspect-4/3 sm:aspect-16/10 max-h-[38dvh]"
+              : "rounded-2xl aspect-4/5 sm:aspect-16/10 max-h-[58dvh]"
         }`}
         onClick={active && permissionGranted ? handleTapToFocus : undefined}
         onTouchStart={handleTouchStart}
@@ -607,34 +627,48 @@ export function CameraScanner({
               }`}
             />
 
+            {/* Live Last Scanned Toast Inside Viewfinder (ideal for fullscreen / mobile) */}
+            {lastScannedLabel && (
+              <div className="absolute top-[max(0.75rem,env(safe-area-inset-top,0px))] left-3 right-16 z-20 pointer-events-none">
+                <div className="inline-flex items-center gap-2 max-w-full bg-emerald-600/90 text-white backdrop-blur-md px-3 py-1.5 rounded-full text-xs font-semibold shadow-lg border border-emerald-400/40 truncate">
+                  <span className="w-2 h-2 rounded-full bg-white shrink-0" />
+                  <span className="truncate">{lastScannedLabel}</span>
+                </div>
+              </div>
+            )}
+
             {/* HUD Viewfinder Overlay */}
-            <div className="absolute inset-0 pointer-events-none flex items-center justify-center p-6">
+            <div className="absolute inset-0 pointer-events-none flex items-center justify-center p-4 sm:p-6">
               <div
-                className={`w-full max-w-xs sm:max-w-sm aspect-square relative rounded-3xl transition-all duration-300 ${
+                className={`${
+                  compact ? "w-[min(58%,11rem)]" : "w-[min(68%,15.5rem)]"
+                } aspect-square relative rounded-3xl transition-all duration-300 ${
                   flashFeedback
                     ? "border-2 border-emerald-400 shadow-[0_0_30px_rgba(52,211,153,0.7)]"
                     : "border-2 border-white/50 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
                 }`}
               >
                 {/* Corner reticle brackets */}
-                <div className="absolute -top-1 -left-1 w-8 h-8 border-t-4 border-l-4 border-primary rounded-tl-xl" />
-                <div className="absolute -top-1 -right-1 w-8 h-8 border-t-4 border-r-4 border-primary rounded-tr-xl" />
-                <div className="absolute -bottom-1 -left-1 w-8 h-8 border-b-4 border-l-4 border-primary rounded-bl-xl" />
-                <div className="absolute -bottom-1 -right-1 w-8 h-8 border-b-4 border-r-4 border-primary rounded-br-xl" />
+                <div className="absolute -top-1 -left-1 w-7 h-7 sm:w-8 sm:h-8 border-t-4 border-l-4 border-primary rounded-tl-xl" />
+                <div className="absolute -top-1 -right-1 w-7 h-7 sm:w-8 sm:h-8 border-t-4 border-r-4 border-primary rounded-tr-xl" />
+                <div className="absolute -bottom-1 -left-1 w-7 h-7 sm:w-8 sm:h-8 border-b-4 border-l-4 border-primary rounded-bl-xl" />
+                <div className="absolute -bottom-1 -right-1 w-7 h-7 sm:w-8 sm:h-8 border-b-4 border-r-4 border-primary rounded-br-xl" />
 
                 {/* Animated Laser Scanning Line */}
                 <div className="absolute inset-x-2 top-0 h-1 bg-linear-to-r from-transparent via-primary to-transparent animate-pulse shadow-[0_0_12px_rgba(var(--primary-rgb),0.8)] [animation-duration:2.5s]" />
 
                 {/* Status Indicator Pill */}
-                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-black/75 backdrop-blur-md px-3.5 py-1 rounded-full text-[11px] text-white/95 font-medium flex items-center gap-1.5 whitespace-nowrap border border-white/10 shadow-lg">
+                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-black/75 backdrop-blur-md px-3 py-1 rounded-full text-[10px] sm:text-[11px] text-white/95 font-medium flex items-center gap-1.5 whitespace-nowrap border border-white/10 shadow-lg">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
                   {isHardwareAccelerated ? "Hardware AI skeniranje" : "Auto-fokus aktivan"}
                 </div>
 
                 {/* Bottom hint badge */}
-                <div className="absolute -bottom-3.5 left-1/2 -translate-x-1/2 bg-black/75 backdrop-blur-md px-3 py-1 rounded-full text-[10px] text-white/80 font-normal whitespace-nowrap border border-white/10">
-                  Dodirni ekran za fokusiranje
-                </div>
+                {!compact && (
+                  <div className="absolute -bottom-3.5 left-1/2 -translate-x-1/2 bg-black/75 backdrop-blur-md px-3 py-1 rounded-full text-[10px] text-white/80 font-normal whitespace-nowrap border border-white/10">
+                    Dodirni ekran za fokusiranje
+                  </div>
+                )}
               </div>
             </div>
 
@@ -649,14 +683,15 @@ export function CameraScanner({
               </div>
             )}
 
-            {/* Quick Floating HUD Overlay Controls */}
-            <div className="absolute top-3 right-3 flex flex-col gap-2 z-20">
+            {/* Quick Floating HUD Overlay Controls (44x44px mobile touch targets) */}
+            <div className="absolute top-[max(0.75rem,env(safe-area-inset-top,0px))] right-3 flex flex-col gap-2 z-20">
               {torchSupported && (
                 <Button
                   type="button"
                   size="icon"
                   variant={torchOn ? "default" : "secondary"}
-                  className={`h-10 w-10 rounded-full backdrop-blur-md border border-white/20 transition-all ${
+                  aria-label={torchOn ? "Isključi blic" : "Uključi blic"}
+                  className={`h-11 w-11 rounded-full backdrop-blur-md border border-white/20 transition-all ${
                     torchOn ? "bg-amber-500 hover:bg-amber-600 text-white shadow-[0_0_15px_rgba(245,158,11,0.6)]" : "bg-black/60 text-white hover:bg-black/80"
                   }`}
                   onClick={(e) => {
@@ -674,7 +709,8 @@ export function CameraScanner({
                   type="button"
                   size="icon"
                   variant="secondary"
-                  className="h-10 w-10 rounded-full bg-black/60 backdrop-blur-md text-white hover:bg-black/80 border border-white/20"
+                  aria-label="Promeni kameru"
+                  className="h-11 w-11 rounded-full bg-black/60 backdrop-blur-md text-white hover:bg-black/80 border border-white/20"
                   onClick={(e) => {
                     e.stopPropagation();
                     flipCamera();
@@ -690,7 +726,8 @@ export function CameraScanner({
                   type="button"
                   size="icon"
                   variant={macroActive ? "default" : "secondary"}
-                  className={`h-10 w-10 rounded-full backdrop-blur-md border border-white/20 transition-all ${
+                  aria-label={macroActive ? "Isključi makro fokus" : "Uključi makro fokus"}
+                  className={`h-11 w-11 rounded-full backdrop-blur-md border border-white/20 transition-all ${
                     macroActive ? "bg-primary text-primary-foreground shadow-[0_0_12px_rgba(var(--primary-rgb),0.5)]" : "bg-black/60 text-white hover:bg-black/80"
                   }`}
                   onClick={(e) => {
@@ -708,7 +745,8 @@ export function CameraScanner({
                   type="button"
                   size="icon"
                   variant="secondary"
-                  className="h-10 w-10 rounded-full bg-black/60 backdrop-blur-md text-white hover:bg-black/80 border border-white/20"
+                  aria-label={fullscreen ? "Zatvori pun ekran" : "Pun ekran"}
+                  className="h-11 w-11 rounded-full bg-black/60 backdrop-blur-md text-white hover:bg-black/80 border border-white/20"
                   onClick={(e) => {
                     e.stopPropagation();
                     onToggleFullscreen();
@@ -723,7 +761,7 @@ export function CameraScanner({
             {/* Quick Zoom Multiplier Bar on Viewfinder */}
             {zoomRange && (
               <div
-                className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-black/70 backdrop-blur-md px-2 py-1 rounded-full flex items-center gap-1.5 border border-white/15 z-20"
+                className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 bg-black/75 backdrop-blur-md px-1.5 py-1 rounded-full flex items-center gap-1 border border-white/15 z-20"
                 onClick={(e) => e.stopPropagation()}
               >
                 {[1, 1.5, 2, 3].map((z) => {
@@ -734,10 +772,10 @@ export function CameraScanner({
                       key={z}
                       type="button"
                       onClick={() => setZoom(z)}
-                      className={`px-2.5 py-0.5 rounded-full text-xs font-semibold transition-all ${
+                      className={`min-h-9 min-w-10 px-2.5 py-1 rounded-full text-xs font-semibold transition-all ${
                         isSelected
                           ? "bg-primary text-primary-foreground shadow-sm scale-105"
-                          : "text-white/80 hover:text-white hover:bg-white/10"
+                          : "text-white/85 hover:text-white hover:bg-white/10"
                       }`}
                     >
                       {z}x
@@ -748,13 +786,13 @@ export function CameraScanner({
             )}
           </>
         ) : (
-          <div className="w-full h-full grid place-items-center text-white/80 p-6 text-center">
-            <div className="space-y-4 max-w-sm">
-              <div className="w-16 h-16 mx-auto rounded-full bg-white/10 grid place-items-center border border-white/20 shadow-lg">
-                <CameraOff className="h-8 w-8 text-white/70" />
+          <div className="w-full h-full grid place-items-center text-white/80 p-4 sm:p-6 text-center">
+            <div className="space-y-3 sm:space-y-4 max-w-sm">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 mx-auto rounded-full bg-white/10 grid place-items-center border border-white/20 shadow-lg">
+                <CameraOff className="h-7 w-7 sm:h-8 sm:w-8 text-white/70" />
               </div>
               <div>
-                <h3 className="text-base font-semibold text-white">Kamera nije pokrenuta</h3>
+                <h3 className="text-sm sm:text-base font-semibold text-white">Kamera nije pokrenuta</h3>
                 <p className="text-xs text-white/70 mt-1">
                   {error
                     ? error
@@ -765,7 +803,7 @@ export function CameraScanner({
                 type="button"
                 onClick={startCamera}
                 size="lg"
-                className="w-full shadow-lg font-medium"
+                className="w-full h-11 shadow-lg font-medium"
               >
                 <Camera className="mr-2 h-5 w-5" /> Pokreni kameru
               </Button>
@@ -789,6 +827,7 @@ export function CameraScanner({
           <Button
             type="button"
             variant={active ? "secondary" : "default"}
+            className="min-h-11 sm:min-h-9"
             onClick={() => setActive((a) => !a)}
           >
             {active ? <CameraOff className="mr-2 h-4 w-4" /> : <Camera className="mr-2 h-4 w-4" />}
@@ -800,6 +839,7 @@ export function CameraScanner({
           <Button
             type="button"
             variant="outline"
+            className="min-h-11 sm:min-h-9"
             onClick={triggerRefocus}
             title="Refokusiraj kameru"
           >
@@ -809,7 +849,8 @@ export function CameraScanner({
 
         {permissionGranted && devices.length > 1 && (
           <select
-            className="h-9 rounded-md border bg-background px-3 text-xs font-medium"
+            aria-label="Izbor kamere"
+            className="min-h-11 sm:min-h-9 max-w-full min-w-0 rounded-md border bg-background px-3 text-sm sm:text-xs font-medium"
             value={deviceId ?? ""}
             onChange={(e) => setDeviceId(e.target.value || undefined)}
           >
@@ -824,7 +865,7 @@ export function CameraScanner({
         <Button
           type="button"
           variant="ghost"
-          size="sm"
+          className="min-h-11 sm:min-h-9 px-3"
           onClick={() => setShowManual((s) => !s)}
         >
           <Keyboard className="mr-2 h-4 w-4" /> Ručni unos
@@ -835,6 +876,8 @@ export function CameraScanner({
             type="button"
             variant="ghost"
             size="icon"
+            aria-label="Restartuj kameru"
+            className="h-11 w-11 sm:h-9 sm:w-9"
             onClick={() => {
               setActive(false);
               setTimeout(() => setActive(true), 100);
@@ -862,9 +905,11 @@ export function CameraScanner({
             placeholder="Unesi šifru, QR ili barkod ručno..."
             value={manual}
             onChange={(e) => setManual(e.target.value)}
+            className="min-h-11 sm:min-h-9 text-base sm:text-sm"
+            enterKeyHint="search"
             autoFocus
           />
-          <Button type="submit">Potvrdi</Button>
+          <Button type="submit" className="min-h-11 sm:min-h-9 px-4">Potvrdi</Button>
         </form>
       )}
     </div>

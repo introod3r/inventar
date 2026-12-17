@@ -49,22 +49,33 @@ export default function Home() {
   const [activityTab, setActivityTab] = useState<"overdue" | "recent">("overdue");
 
   useEffect(() => {
+    const pendingKeys = new Set<string>();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleInvalidate = (keys: string[]) => {
+      keys.forEach((k) => pendingKeys.add(k));
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        const toFlush = Array.from(pendingKeys);
+        pendingKeys.clear();
+        toFlush.forEach((key) => qc.invalidateQueries({ queryKey: [key] }));
+      }, 350);
+    };
+
     const ch = supabase
       .channel("dashboard-realtime")
       .on("postgres_changes", { event: "*", schema: "public", table: "assets" }, () => {
-        qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
+        scheduleInvalidate(["dashboard-stats"]);
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "checkouts" }, () => {
-        qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
-        qc.invalidateQueries({ queryKey: ["dashboard-overdue"] });
-        qc.invalidateQueries({ queryKey: ["dashboard-recent-checkouts"] });
+        scheduleInvalidate(["dashboard-stats", "dashboard-overdue", "dashboard-recent-checkouts"]);
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "events" }, () => {
-        qc.invalidateQueries({ queryKey: ["dashboard-stats"] });
-        qc.invalidateQueries({ queryKey: ["dashboard-upcoming-events"] });
+        scheduleInvalidate(["dashboard-stats", "dashboard-upcoming-events"]);
       })
       .subscribe();
     return () => {
+      if (timer) clearTimeout(timer);
       supabase.removeChannel(ch);
     };
   }, [qc]);
@@ -72,20 +83,27 @@ export default function Home() {
   const { data: stats } = useQuery({
     queryKey: ["dashboard-stats"],
     queryFn: async () => {
-      const [total, available, atEvent, inService, damaged, openEvents] = await Promise.all([
-        supabase.from("assets").select("*", { count: "exact", head: true }),
-        supabase.from("assets").select("*", { count: "exact", head: true }).eq("status", "available"),
-        supabase.from("assets").select("*", { count: "exact", head: true }).eq("status", "at_event"),
-        supabase.from("assets").select("*", { count: "exact", head: true }).eq("status", "in_service"),
-        supabase.from("assets").select("*", { count: "exact", head: true }).eq("status", "damaged"),
+      const [assetsRes, openEvents] = await Promise.all([
+        supabase.from("assets").select("status").limit(5000),
         supabase.from("events").select("*", { count: "exact", head: true }).in("status", ["confirmed", "in_progress"]),
       ]);
+      const rows = assetsRes.data ?? [];
+      let available = 0;
+      let atEvent = 0;
+      let inService = 0;
+      let damaged = 0;
+      for (const r of rows) {
+        if (r.status === "available") available += 1;
+        else if (r.status === "at_event") atEvent += 1;
+        else if (r.status === "in_service") inService += 1;
+        else if (r.status === "damaged") damaged += 1;
+      }
       return {
-        total: total.count ?? 0,
-        available: available.count ?? 0,
-        atEvent: atEvent.count ?? 0,
-        inService: inService.count ?? 0,
-        damaged: damaged.count ?? 0,
+        total: rows.length,
+        available,
+        atEvent,
+        inService,
+        damaged,
         openEvents: openEvents.count ?? 0,
       };
     },
@@ -250,6 +268,11 @@ export default function Home() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <Button asChild size="lg" variant="secondary" className="h-12 px-5 rounded-xl font-bold shadow-sm border border-border/60">
+                <Link to="/checkouts?new=1">
+                  <Receipt className="mr-2 h-5 w-5 text-primary" /> Izdaj Opremu
+                </Link>
+              </Button>
               <Button asChild size="lg" className="bg-linear-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold shadow-lg shadow-cyan-500/25 h-12 px-6 rounded-xl transition-all hover:scale-[1.02]">
                 <Link to="/scan">
                   <ScanLine className="mr-2 h-5 w-5" /> Skeniraj Opremu

@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2, RefreshCw } from "lucide-react";
 import { AssetStatusBadge, ASSET_STATUS_LABEL } from "@/components/common/StatusBadge";
+import { formatWorkUnitLabel } from "@/components/assets/WorkUnitDialog";
 import type { AssetStatus } from "@/lib/status";
 
 type Props = {
@@ -32,9 +33,9 @@ type Props = {
     name: string;
     code: string;
     status: AssetStatus;
-    current_location_id?: string | null;
+    work_unit_id?: string | null;
   } | null;
-  onSuccess?: (newStatus: AssetStatus, newLocationId?: string | null) => void;
+  onSuccess?: (newStatus: AssetStatus, newWorkUnitId?: string | null) => void;
 };
 
 const ALL_STATUSES: { value: AssetStatus; label: string }[] = [
@@ -51,26 +52,27 @@ const ALL_STATUSES: { value: AssetStatus; label: string }[] = [
 export function QuickStatusModal({ open, onOpenChange, asset, onSuccess }: Props) {
   const qc = useQueryClient();
   const [status, setStatus] = useState<AssetStatus>("available");
-  const [locationId, setLocationId] = useState<string>("keep");
+  const [workUnitId, setWorkUnitId] = useState<string>("keep");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (asset) {
       setStatus(asset.status);
-      setLocationId("keep");
+      setWorkUnitId("keep");
       setNote("");
     }
   }, [asset, open]);
 
-  // Fetch locations for optional movement
-  const { data: locations } = useQuery({
-    queryKey: ["locations-list"],
+  // Fetch work units for optional movement
+  const { data: workUnits } = useQuery({
+    queryKey: ["work-units-flat"],
     queryFn: async () => {
       const { data, error } = await supabase
-        .from("locations")
-        .select("id, name")
-        .order("name", { ascending: true });
+        .from("work_units")
+        .select("id, code, name, sort_order")
+        .order("sort_order", { ascending: true })
+        .order("code", { ascending: true });
       if (error) throw error;
       return data ?? [];
     },
@@ -80,12 +82,12 @@ export function QuickStatusModal({ open, onOpenChange, asset, onSuccess }: Props
   const updateMutation = useMutation({
     mutationFn: async () => {
       if (!asset) return;
-      const updates: { status: AssetStatus; current_location_id?: string | null } = {
+      const updates: { status: AssetStatus; work_unit_id?: string | null } = {
         status,
       };
 
-      if (locationId !== "keep") {
-        updates.current_location_id = locationId === "none" ? null : locationId;
+      if (workUnitId !== "keep") {
+        updates.work_unit_id = workUnitId === "none" ? null : workUnitId;
       }
 
       const { error } = await supabase
@@ -113,10 +115,11 @@ export function QuickStatusModal({ open, onOpenChange, asset, onSuccess }: Props
       toast.success(`Status ažuriran: ${ASSET_STATUS_LABEL[status]}`);
       qc.invalidateQueries({ queryKey: ["assets"] });
       qc.invalidateQueries({ queryKey: ["asset", asset?.id] });
+      qc.invalidateQueries({ queryKey: ["work-units-asset-counts"] });
       if (res && onSuccess) {
         onSuccess(
           res.status,
-          res.current_location_id !== undefined ? res.current_location_id : asset?.current_location_id
+          res.work_unit_id !== undefined ? res.work_unit_id : asset?.work_unit_id
         );
       }
       onOpenChange(false);
@@ -164,17 +167,17 @@ export function QuickStatusModal({ open, onOpenChange, asset, onSuccess }: Props
           </div>
 
           <div className="space-y-1.5">
-            <Label>Premesti na lokaciju (opciono)</Label>
-            <Select value={locationId} onValueChange={setLocationId}>
+            <Label>Premesti u Radnu jedinicu (opciono)</Label>
+            <Select value={workUnitId} onValueChange={setWorkUnitId}>
               <SelectTrigger>
-                <SelectValue placeholder="Zadrži trenutnu lokaciju" />
+                <SelectValue placeholder="Zadrži trenutnu RJ" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="keep">— Zadrži postojeću lokaciju —</SelectItem>
-                <SelectItem value="none">— Ukloni lokaciju —</SelectItem>
-                {locations?.map((loc) => (
-                  <SelectItem key={loc.id} value={loc.id}>
-                    {loc.name}
+                <SelectItem value="keep">— Zadrži postojeću RJ —</SelectItem>
+                <SelectItem value="none">— Ukloni RJ —</SelectItem>
+                {workUnits?.map((wu) => (
+                  <SelectItem key={wu.id} value={wu.id}>
+                    {formatWorkUnitLabel(wu)}
                   </SelectItem>
                 ))}
               </SelectContent>

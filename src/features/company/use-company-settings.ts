@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import type { ThermalLabelSize, ThermalRollWidth } from "@/lib/thermal/types";
 
 export type CompanySettings = {
   id: string;
@@ -28,8 +29,8 @@ export type CompanySettings = {
   qr_label_company_text: string;
   show_value_on_revers: boolean;
   thermal_printer_enabled?: boolean;
-  thermal_roll_width?: 58 | 80;
-  thermal_label_size?: "50x30" | "58x40" | "60x40" | "40x25" | "80x50";
+  thermal_roll_width?: ThermalRollWidth;
+  thermal_label_size?: ThermalLabelSize;
   thermal_connection_mode?: "browser" | "serial" | "bluetooth";
   thermal_autocut?: boolean;
   thermal_darkness?: number;
@@ -162,16 +163,12 @@ export function useCompanySettings() {
       persistCompanySettings(payload);
 
       // 2. Persist to Supabase if table exists
-      try {
-        const { error } = await (supabase as any)
-          .from("company_settings")
-          .upsert(payload);
+      const { error } = await (supabase as any)
+        .from("company_settings")
+        .upsert(payload);
 
-        if (error && error.code !== "42P01") {
-          console.warn("Could not save to remote company_settings table:", error);
-        }
-      } catch (e) {
-        console.warn("Supabase upsert failed, stored locally:", e);
+      if (error && error.code !== "42P01") {
+        throw new Error(error.message || "Greška pri čuvanju podešavanja u bazi.");
       }
 
       return payload;

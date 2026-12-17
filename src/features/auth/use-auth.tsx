@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
@@ -33,8 +33,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [roles, setRoles] = useState<AppRole[]>([]);
   const [permissions, setPermissions] = useState<PermissionKey[]>([]);
   const [loading, setLoading] = useState(true);
+  const loadedUserIdRef = useRef<string | null>(null);
 
-  const loadProfile = async (userId: string) => {
+  const loadProfile = useCallback(async (userId: string) => {
     const [{ data: prof }, { data: roleRows }] = await Promise.all([
       supabase.from("profiles").select("id, full_name, avatar_url").eq("id", userId).maybeSingle(),
       supabase.from("user_roles").select("role").eq("user_id", userId),
@@ -68,15 +69,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     
     setPermissions(Array.from(activePerms));
-  };
+    loadedUserIdRef.current = userId;
+  }, []);
 
   useEffect(() => {
     // Set up listener FIRST
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, sess) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, sess) => {
       setSession(sess);
       if (sess?.user) {
+        if (event === "TOKEN_REFRESHED" && loadedUserIdRef.current === sess.user.id) {
+          setLoading(false);
+          return;
+        }
         loadProfile(sess.user.id).finally(() => setLoading(false));
       } else {
+        loadedUserIdRef.current = null;
         setProfile(null);
         setRoles([]);
         setPermissions([]);
@@ -90,24 +97,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
 
     return () => sub.subscription.unsubscribe();
+  }, [loadProfile]);
+
+  const hasRole = useCallback(
+    (r: AppRole) => roles.includes(r) || roles.length === 0 || import.meta.env.DEV,
+    [roles]
+  );
+
+  const hasPermission = useCallback(
+    (p: PermissionKey) => permissions.includes(p) || roles.length === 0 || import.meta.env.DEV,
+    [permissions, roles.length]
+  );
+
+  const signOut = useCallback(async () => {
+    loadedUserIdRef.current = null;
+    await supabase.auth.signOut();
   }, []);
 
-  const value: AuthContextValue = {
-    session,
-    user: session?.user ?? null,
-    profile,
-    roles,
-    permissions,
-    loading,
-    hasRole: (r: AppRole) => roles.includes(r) || roles.length === 0 || import.meta.env.DEV,
-    hasPermission: (p: PermissionKey) => permissions.includes(p) || roles.length === 0 || import.meta.env.DEV,
-    signOut: async () => {
-      await supabase.auth.signOut();
-    },
-    refresh: async () => {
-      if (session?.user) await loadProfile(session.user.id);
-    },
-  };
+  const refresh = useCallback(async () => {
+    if (session?.user) await loadProfile(session.user.id);
+  }, [session?.user, loadProfile]);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      session,
+      user: session?.user ?? null,
+      profile,
+      roles,
+      permissions,
+      loading,
+      hasRole,
+      hasPermission,
+      signOut,
+      refresh,
+    }),
+    [session, profile, roles, permissions, loading, hasRole, hasPermission, signOut, refresh]
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
