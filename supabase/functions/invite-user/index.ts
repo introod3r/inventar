@@ -27,16 +27,39 @@ function normalizeActionLink(actionLink: string | undefined | null, redirectTo: 
   if (!actionLink) return null;
   try {
     const linkUrl = new URL(actionLink);
-    // If GoTrue generated an internal Docker hostname (e.g. http://supabase-kong:8000/auth/v1/verify...),
-    // rewrite to the public origin + /supabase proxy path so the link works in external browsers.
-    if (linkUrl.hostname.includes("kong") || linkUrl.hostname === "localhost" || linkUrl.hostname === "127.0.0.1") {
-      const targetOrigin = new URL(redirectTo).origin;
-      if (targetOrigin.includes("localhost") || targetOrigin.includes("127.0.0.1")) {
-        return `${linkUrl.protocol}//127.0.0.1:54321${linkUrl.pathname}${linkUrl.search}`;
-      }
-      return `${targetOrigin}/supabase${linkUrl.pathname}${linkUrl.search}`;
+    const targetOrigin = new URL(redirectTo).origin;
+    const isLocalTarget = targetOrigin.includes("localhost") || targetOrigin.includes("127.0.0.1");
+
+    const apiExternal = Deno.env.get("API_EXTERNAL_URL") ?? "";
+    let extPrefix = "";
+    try {
+      extPrefix = new URL(apiExternal).pathname.replace(/\/+$/, "");
+    } catch {
+      // ignore invalid API_EXTERNAL_URL
     }
-    return actionLink;
+    if (!extPrefix && !isLocalTarget && (Deno.env.get("SUPABASE_URL") ?? "").includes("kong")) {
+      extPrefix = "/supabase";
+    }
+
+    const isInternalHost =
+      linkUrl.hostname.includes("kong") ||
+      linkUrl.hostname === "localhost" ||
+      linkUrl.hostname === "127.0.0.1";
+
+    if (isLocalTarget) {
+      if (isInternalHost) {
+        return `http://127.0.0.1:54321${linkUrl.pathname}${linkUrl.search}`;
+      }
+      return actionLink;
+    }
+
+    const baseOrigin = isInternalHost ? targetOrigin : linkUrl.origin;
+    const cleanPath =
+      extPrefix && !linkUrl.pathname.startsWith(`${extPrefix}/`)
+        ? `${extPrefix}${linkUrl.pathname}`
+        : linkUrl.pathname;
+
+    return `${baseOrigin}${cleanPath}${linkUrl.search}`;
   } catch {
     return actionLink;
   }
