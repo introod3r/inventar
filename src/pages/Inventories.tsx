@@ -132,7 +132,7 @@ export default function Inventories() {
   const buildSuggestedName = useCallback(
     (type: InvType, workUnitId: string) => {
       const wu = workUnits?.find((w) => w.id === workUnitId);
-      const dateStr = new Date().toLocaleDateString("sr-RS", { month: "long", year: "numeric" });
+      const dateStr = new Date().toLocaleDateString("sr-Latn-RS", { month: "long", year: "numeric" });
       const capitalizedMonth = dateStr.charAt(0).toUpperCase() + dateStr.slice(1);
       const typeLabel = type === "regular" ? "Redovni popis" : "Vanredni popis";
       const scopeLabel = wu ? formatWorkUnitLabel(wu) : "Kompletan inventar";
@@ -332,8 +332,8 @@ export default function Inventories() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="regular">Redovni (Godišnji/Periodični)</SelectItem>
-                          <SelectItem value="ad_hoc">Vanredni (Kontrolni/Brzi)</SelectItem>
+                          <SelectItem value="regular">Redovni popis (godišnji)</SelectItem>
+                          <SelectItem value="ad_hoc">Vanredni popis (kontrolni)</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>

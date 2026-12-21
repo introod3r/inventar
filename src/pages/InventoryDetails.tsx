@@ -508,6 +508,16 @@ export default function InventoryDetails() {
     [batchLimit, sessionTotalScans]
   );
 
+  const patchCachedInventoryLine = useCallback(
+    (lineId: string, patch: Partial<InventoryReportLine>) => {
+      qc.setQueryData<InventoryReportLine[]>(["inventory-lines", inventoryId!], (prev) => {
+        if (!prev) return prev;
+        return prev.map((row) => (row.id === lineId ? { ...row, ...patch } : row));
+      });
+    },
+    [qc, inventoryId]
+  );
+
   // Mutation: Scan code (either by camera or laser wedge scanner)
   const scanMut = useMutation({
     mutationFn: async (code: string) => {
@@ -543,6 +553,8 @@ export default function InventoryDetails() {
       let lineId: string;
       let totalCountedAfter: number;
       let expectedQtyAfter: number;
+      let isNewLine = false;
+      const scannedAtIso = new Date().toISOString();
 
       if (existingLine) {
         const nextQty = Math.round(((existingLine.counted_qty ?? 0) + 1) * 1000) / 1000;
@@ -550,7 +562,7 @@ export default function InventoryDetails() {
           .from("inventory_lines")
           .update({
             counted_qty: nextQty,
-            scanned_at: new Date().toISOString(),
+            scanned_at: scannedAtIso,
             scanned_by: user?.id ?? null,
           })
           .eq("id", existingLine.id);
@@ -560,6 +572,7 @@ export default function InventoryDetails() {
         expectedQtyAfter = existingLine.expected_qty ?? 0;
       } else {
         // Discovered asset that was not originally pre-seeded in this audit
+        isNewLine = true;
         const { data: insertedLine, error: e2 } = await supabase
           .from("inventory_lines")
           .insert({
@@ -567,7 +580,7 @@ export default function InventoryDetails() {
             asset_id: asset.id,
             expected_qty: 0,
             counted_qty: 1,
-            scanned_at: new Date().toISOString(),
+            scanned_at: scannedAtIso,
             scanned_by: user?.id ?? null,
             note: "Pronađeno vanredno tokom popisa",
           })
@@ -588,6 +601,8 @@ export default function InventoryDetails() {
         unit: asset.unit || "kom",
         totalCounted: totalCountedAfter,
         expectedQty: expectedQtyAfter,
+        isNewLine,
+        scannedAt: scannedAtIso,
       };
     },
     onSuccess: (res) => {
@@ -596,7 +611,14 @@ export default function InventoryDetails() {
       const { nextSessionTotal, qtyProgress } = pushSessionEntry(res);
 
       toast.success(`Popisano: ${res.name} (${qtyProgress})`);
-      qc.invalidateQueries({ queryKey: ["inventory-lines", inventoryId!] });
+      if (res.isNewLine) {
+        qc.invalidateQueries({ queryKey: ["inventory-lines", inventoryId!] });
+      } else {
+        patchCachedInventoryLine(res.lineId, {
+          counted_qty: res.totalCounted,
+          scanned_at: res.scannedAt,
+        });
+      }
 
       if (!continuousMode) {
         setScanPaused(true);
@@ -638,38 +660,50 @@ export default function InventoryDetails() {
     setBarcodeInput("");
   };
 
-  // Mutation: Update Counted Quantity (from list row)
+  // Mutation: Update Counted Quantity (from list row) with instant optimistic cache update
   const updateQtyMut = useMutation({
     mutationFn: async ({ lineId, newQty }: { lineId: string; newQty: number }) => {
+      const clamped = Math.max(0, newQty);
       const { data: { user } } = await supabase.auth.getUser();
       const { error } = await supabase
         .from("inventory_lines")
         .update({
-          counted_qty: Math.max(0, newQty),
+          counted_qty: clamped,
           scanned_by: user?.id ?? null,
         })
         .eq("id", lineId);
       if (error) throw error;
+      return { lineId, newQty: clamped };
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["inventory-lines", inventoryId!] });
+    onMutate: async ({ lineId, newQty }) => {
+      await qc.cancelQueries({ queryKey: ["inventory-lines", inventoryId!] });
+      const previous = qc.getQueryData<InventoryReportLine[]>(["inventory-lines", inventoryId!]);
+      patchCachedInventoryLine(lineId, { counted_qty: Math.max(0, newQty) });
+      return { previous };
     },
-    onError: (e) => toast.error((e as Error).message),
+    onError: (e, _vars, ctx) => {
+      if (ctx?.previous) {
+        qc.setQueryData(["inventory-lines", inventoryId!], ctx.previous);
+      }
+      toast.error((e as Error).message);
+    },
   });
 
   // Mutation: Save Item Note
   const saveNoteMut = useMutation({
     mutationFn: async ({ lineId, note }: { lineId: string; note: string }) => {
+      const nextNote = note.trim() || null;
       const { error } = await supabase
         .from("inventory_lines")
-        .update({ note: note.trim() || null })
+        .update({ note: nextNote })
         .eq("id", lineId);
       if (error) throw error;
+      return { lineId, note: nextNote };
     },
-    onSuccess: () => {
+    onSuccess: ({ lineId, note }) => {
       toast.success("Napomena sačuvana");
       setEditingNoteLine(null);
-      qc.invalidateQueries({ queryKey: ["inventory-lines", inventoryId!] });
+      patchCachedInventoryLine(lineId, { note });
     },
     onError: (e) => toast.error((e as Error).message),
   });
@@ -699,6 +733,8 @@ export default function InventoryDetails() {
       let lineId: string;
       let totalCountedAfter: number;
       let expectedQtyAfter: number;
+      let noteAfter: string | null;
+      let isNewLine = false;
 
       if (existingLine) {
         const expected = Number(existingLine.expected_qty ?? 0);
@@ -710,7 +746,7 @@ export default function InventoryDetails() {
             ? Math.max(0, Math.round((qty ?? 0) * 1000) / 1000)
             : Math.round((current + 1) * 1000) / 1000;
 
-        const nextNote = existingLine.note
+        noteAfter = existingLine.note
           ? existingLine.note
           : markManualWithoutQr
           ? "Ručno popisano (bez QR)"
@@ -720,7 +756,7 @@ export default function InventoryDetails() {
           .from("inventory_lines")
           .update({
             counted_qty: nextQty,
-            note: nextNote,
+            note: noteAfter,
             scanned_by: user?.id ?? null,
           })
           .eq("id", existingLine.id);
@@ -730,7 +766,9 @@ export default function InventoryDetails() {
         totalCountedAfter = nextQty;
         expectedQtyAfter = expected;
       } else {
+        isNewLine = true;
         const initQty = mode === "set" ? Math.max(0, Math.round((qty ?? 1) * 1000) / 1000) : 1;
+        noteAfter = markManualWithoutQr ? "Vanredno dodato ručno (bez QR)" : "Vanredno dodat artikal";
         const { data: inserted, error: insErr } = await supabase
           .from("inventory_lines")
           .insert({
@@ -740,7 +778,7 @@ export default function InventoryDetails() {
             counted_qty: initQty,
             scanned_at: null,
             scanned_by: user?.id ?? null,
-            note: markManualWithoutQr ? "Vanredno dodato ručno (bez QR)" : "Vanredno dodat artikal",
+            note: noteAfter,
           })
           .select("id")
           .single();
@@ -760,6 +798,8 @@ export default function InventoryDetails() {
         unit: asset.unit || "kom",
         totalCounted: totalCountedAfter,
         expectedQty: expectedQtyAfter,
+        note: noteAfter,
+        isNewLine,
       };
     },
     onSuccess: (res) => {
@@ -770,65 +810,26 @@ export default function InventoryDetails() {
         return copy;
       });
       toast.success(`Ručno popisano: ${res.name} (${qtyProgress})`);
-      qc.invalidateQueries({ queryKey: ["inventory-lines", inventoryId!] });
+      if (res.isNewLine) {
+        qc.invalidateQueries({ queryKey: ["inventory-lines", inventoryId!] });
+      } else {
+        patchCachedInventoryLine(res.lineId, {
+          counted_qty: res.totalCounted,
+          note: res.note,
+        });
+      }
     },
     onError: (e) => toast.error((e as Error).message),
   });
 
-  // Mutation: Complete Audit & Propose Write-Offs (never zeroes out or deletes missing assets!)
+  // Mutation: Complete Audit & Propose Write-Offs via atomic server RPC
   const completeMut = useMutation({
     mutationFn: async () => {
-      // 1) Optionally annotate unexplained missing lines as Write-Off Proposals in the audit log
-      if (proposeWriteOff && lines) {
-        const missingCandidates = lines.filter((l) => {
-          const e = Number(l.expected_qty ?? 0);
-          const c = Number(l.counted_qty ?? 0);
-          if (c >= e) return false;
-          const st = l.assets?.status;
-          if (st === "at_event" || st === "in_transit" || st === "reserved" || st === "in_service") {
-            return false;
-          }
-          const noteLower = (l.note || "").toLowerCase();
-          return !noteLower.includes("otpis") && !noteLower.includes("rashod");
-        });
-
-        for (const l of missingCandidates) {
-          const e = Number(l.expected_qty ?? 0);
-          const c = Number(l.counted_qty ?? 0);
-          const missQty = Math.round((e - c) * 1000) / 1000;
-          const unit = l.assets?.unit || "kom";
-          const tag = `Predlog za otpis / rashodovanje (manjak: ${formatQty(missQty)} ${unit})`;
-          const nextNote = l.note ? `${l.note} · ${tag}` : tag;
-          const { error: noteErr } = await supabase
-            .from("inventory_lines")
-            .update({ note: nextNote })
-            .eq("id", l.id);
-          if (noteErr) throw noteErr;
-        }
-      }
-
-      // 2) Optionally update catalog quantities ONLY for physical surpluses (never zero-out missing stock)
-      if (reconcileSurpluses && lines) {
-        const surplusLines = lines.filter(
-          (l) => l.assets?.id && Number(l.counted_qty ?? 0) > Number(l.expected_qty ?? 0)
-        );
-        for (const l of surplusLines) {
-          const { error: qtyErr } = await supabase
-            .from("assets")
-            .update({ quantity: Math.max(0, Number(l.counted_qty ?? 0)) })
-            .eq("id", l.assets!.id);
-          if (qtyErr) throw qtyErr;
-        }
-      }
-
-      // 3) Mark inventory as completed
-      const { error } = await supabase
-        .from("inventories")
-        .update({
-          status: "completed",
-          completed_at: new Date().toISOString(),
-        })
-        .eq("id", inventoryId!);
+      const { error } = await (supabase as any).rpc("complete_inventory_audit", {
+        p_inventory_id: inventoryId!,
+        p_propose_write_off: proposeWriteOff,
+        p_reconcile_surpluses: reconcileSurpluses,
+      });
       if (error) throw error;
     },
     onSuccess: () => {
@@ -1090,13 +1091,8 @@ export default function InventoryDetails() {
       });
     });
 
-    // Prioritize items not yet fully counted, then by code
-    inAuditMatches.sort((a, b) => {
-      const aUncounted = a.counted < a.expected ? 0 : 1;
-      const bUncounted = b.counted < b.expected ? 0 : 1;
-      if (aUncounted !== bUncounted) return aUncounted - bUncounted;
-      return a.code.localeCompare(b.code);
-    });
+    // Keep row order stable by asset code so clicking Sravni/+1 doesn't jump rows under the cursor
+    inAuditMatches.sort((a, b) => a.code.localeCompare(b.code));
 
     const limitedInAudit = inAuditMatches.slice(0, 10);
     const seenIds = new Set(limitedInAudit.map((x) => x.id));
@@ -2325,13 +2321,13 @@ export default function InventoryDetails() {
         <CardContent className="p-4 sm:p-5 md:p-6 space-y-4">
           {/* Table Toolbar */}
           <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3 border-b border-border/60 pb-4">
-            {/* Status Filter Tabs (scrollable on narrow phones) */}
+            {/* Status Filter Tabs (wraps cleanly on narrow phones without scrollbar) */}
             <Tabs
               value={filterTab}
               onValueChange={(v) => setFilterTab(v as typeof filterTab)}
-              className="w-full xl:w-auto overflow-x-auto"
+              className="w-full xl:w-auto"
             >
-              <TabsList className="inline-flex w-max min-w-full xl:w-auto h-auto p-1">
+              <TabsList className="flex flex-wrap gap-1 w-full xl:w-auto h-auto p-1 justify-start">
                 <TabsTrigger value="all" className="text-xs px-2.5 py-1.5">
                   Sve ({lines?.length || 0})
                 </TabsTrigger>

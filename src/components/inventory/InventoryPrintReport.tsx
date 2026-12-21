@@ -217,7 +217,8 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
       if (diff < 0) {
         const missQty = -diff;
         missing += missQty;
-        missVal += missQty * unitVal;
+        const lineMissVal = Math.round(missQty * unitVal);
+        missVal += lineMissVal;
 
         const st = l.assets?.status;
         if (st === "at_event" || st === "in_transit" || st === "reserved") {
@@ -229,7 +230,7 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
         }
       } else if (diff > 0) {
         surplus += diff;
-        surpVal += diff * unitVal;
+        surpVal += Math.round(diff * unitVal);
       }
 
       const resolution = getAuditLineResolution({
@@ -492,16 +493,16 @@ export function InventoryPrintReport({ open, onOpenChange, inventory, lines }: I
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto p-0 print:p-0 print:border-none print:shadow-none print:max-w-none print:max-h-none">
+      <DialogContent className="max-w-6xl max-h-[92vh] overflow-y-auto p-0 print:p-0 print:border-none print:shadow-none print:max-w-none print:max-h-none">
         {/* Modal Action Bar (Hidden on print) */}
         <div className="sticky top-0 z-20 flex flex-col border-b border-border bg-background/95 backdrop-blur print:hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2.5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-foreground shrink-0">
               <FileText className="h-4 w-4 text-primary" />
               Zapisnik i izveštaj popisa
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {/* 3-Mode Report Switcher */}
               <div className="flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
                 <button
