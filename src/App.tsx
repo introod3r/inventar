@@ -27,6 +27,7 @@ const EventNew = lazy(() => import('@/pages/EventNew'));
 const Service = lazy(() => import('@/pages/Service'));
 const Checkouts = lazy(() => import('@/pages/Checkouts'));
 const Login = lazy(() => import('@/pages/Login'));
+const SetPassword = lazy(() => import('@/pages/SetPassword'));
 
 const Calendar = lazy(() => import('@/pages/Calendar'));
 const Clients = lazy(() => import('@/pages/Clients'));
@@ -81,6 +82,14 @@ function App() {
                   }
                 />
                 <Route element={<ProtectedRoute />}>
+                  <Route
+                    path="/set-password"
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <SetPassword />
+                      </Suspense>
+                    }
+                  />
                   <Route path="/" element={<LayoutWrapper />}>
                     <Route index element={<Home />} />
                     <Route path="dashboard" element={<Home />} />
